@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""SpeakerDesigner 2.6.2 Online backend (stdlib, deployable)."""
-import http.server, socketserver, urllib.parse, urllib.request, urllib.error, json, re, os, socket, ipaddress, html, xml.etree.ElementTree as ET
+"""SpeakerDesigner 2.6.3 Online backend (stdlib, deployable)."""
+import http.server, socketserver, urllib.parse, urllib.request, urllib.error, json, re, os, socket, ipaddress, html, xml.etree.ElementTree as ET, zipfile, io
 from html.parser import HTMLParser
 from pathlib import Path
 BASE=Path(__file__).resolve().parent
 PORT=int(os.environ.get('PORT','8080'))
-USER_AGENT='Mozilla/5.0 (compatible; SpeakerDesigner/2.6.2)'
+USER_AGENT='Mozilla/5.0 (compatible; SpeakerDesigner/2.6.3)'
 MAX_BYTES=12_000_000
 
 class DDGParser(HTMLParser):
@@ -78,10 +78,15 @@ def _query_model_tokens(query):
         # Model identifiers contain both letters and digits; e.g. A26RE4, H1411.
         if len(word) >= 4 and re.search(r'[A-Za-z]', word) and re.search(r'\d', word):
             tokens.append(word.lower())
+    # Also normalize spaced model names such as "CAT 378" to "cat378".
+    for left, right in zip(words, words[1:]):
+        if re.fullmatch(r'[A-Za-z]{2,}', left) and re.fullmatch(r'\d{2,}', right):
+            tokens.append((left + right).lower())
     return list(dict.fromkeys(tokens))
 
 
 def _clean_search_result(title, link, snippet, seen, out, model_tokens):
+    """Keep exact model matches, including measurement pages and ZIP archives."""
     title = re.sub(r'\s+', ' ', html.unescape(title or '')).strip()
     link = html.unescape((link or '').strip())
     snippet = re.sub(r'\s+', ' ', html.unescape(snippet or '')).strip()
@@ -94,66 +99,79 @@ def _clean_search_result(title, link, snippet, seen, out, model_tokens):
     except Exception:
         return
 
-    # Hard relevance gate: at least one distinctive model identifier must occur
-    # in the result title, snippet or URL. Brand-only/general matches are rejected.
     searchable = (title + ' ' + snippet + ' ' + u.path + ' ' + u.netloc).lower()
-    if model_tokens and not any(token in searchable for token in model_tokens):
+    matched_tokens = [token for token in model_tokens if token in searchable]
+    if model_tokens and not matched_tokens:
         return
 
     path = u.path.lower()
     ext = Path(path).suffix
-    haystack = (title + ' ' + snippet + ' ' + path).lower()
+    words = (title + ' ' + snippet + ' ' + path).lower()
+    has_frd = bool(re.search(r'\bfrd\b', words)) or ext == '.frd'
+    has_zma = bool(re.search(r'\bzma\b', words)) or ext == '.zma'
+    is_zip = ext == '.zip'
+    measurement_terms = ('measurement', 'measured', 'frequency response', 'impedance',
+                         'response curve', 'raw response', 'meetgegevens', 'meetdata')
+
     if ext == '.frd':
-        kind = 'FRD'
+        kind, confidence = 'FRD', 'direct'
     elif ext == '.zma':
-        kind = 'ZMA'
-    elif re.search(r'\bfrd\b', title.lower() + ' ' + snippet.lower()):
-        kind = 'FRD'
-    elif re.search(r'\bzma\b', title.lower() + ' ' + snippet.lower()):
-        kind = 'ZMA'
+        kind, confidence = 'ZMA', 'direct'
+    elif is_zip and (has_frd or has_zma):
+        kind, confidence = ('FRD/ZMA-archief' if has_frd and has_zma else ('FRD-archief' if has_frd else 'ZMA-archief')), 'archive'
+    elif has_frd or has_zma:
+        kind, confidence = ('FRD/ZMA-bron' if has_frd and has_zma else ('FRD-bron' if has_frd else 'ZMA-bron')), 'source'
+    elif is_zip and any(t in words for t in ('cat378', 'a26re4', 'measurement', 'frd', 'zma')):
+        kind, confidence = 'Meetbestanden-archief', 'archive_candidate'
+    elif any(term in words for term in measurement_terms):
+        kind, confidence = 'Meetpagina', 'page_candidate'
     else:
-        # Do not present generic pages as measurement-file hits.
         return
 
     seen.add(link)
-    out.append({
-        'title': title, 'url': link, 'snippet': snippet,
-        'type': kind, 'direct_file': ext in ('.frd', '.zma')
-    })
-
+    out.append({'title': title, 'url': link, 'snippet': snippet,
+                'type': kind, 'direct_file': ext in ('.frd', '.zma'),
+                'archive': is_zip, 'confidence': confidence,
+                'matched_model_tokens': matched_tokens})
 
 def _measurement_search_bing(query):
-    """Bing RSS primary provider; return only model-matched FRD/ZMA references."""
+    """Bing RSS with exact-file and broader measurement-page queries."""
     model_tokens = _query_model_tokens(query)
     if not model_tokens:
         raise ValueError('Geen herkenbaar typenummer in de zoekopdracht. Vul merk én model in.')
-    # Require explicit measurement-file terminology and the model identifier.
     model_phrase = ' OR '.join('"' + token + '"' for token in model_tokens)
-    terms = f'({model_phrase}) (FRD OR ZMA) (file OR download OR measurement)'
-    url = 'https://www.bing.com/search?format=rss&q=' + urllib.parse.quote(terms)
-    req = urllib.request.Request(url, headers={
-        'User-Agent': USER_AGENT,
-        'Accept': 'application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8'
-    })
-    with OPENER.open(req, timeout=12) as r:
-        raw = r.read(2_000_000)
-    root = ET.fromstring(raw)
-    out, seen = [], set()
-    for item in root.findall('.//item'):
-        _clean_search_result(
-            item.findtext('title', ''),
-            item.findtext('link', ''),
-            item.findtext('description', ''),
-            seen, out, model_tokens
-        )
+    query_variants = [
+        f'({model_phrase}) (FRD OR ZMA OR ZIP) (file OR download OR measurement)',
+        f'({model_phrase}) (frequency response OR impedance OR measured OR measurement)',
+        f'({model_phrase}) loudspeaker driver measurement data'
+    ]
+    out, seen, errors = [], set(), []
+    for terms in query_variants:
+        url = 'https://www.bing.com/search?format=rss&q=' + urllib.parse.quote(terms)
+        req = urllib.request.Request(url, headers={
+            'User-Agent': USER_AGENT,
+            'Accept': 'application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8'
+        })
+        try:
+            with OPENER.open(req, timeout=9) as r:
+                raw = r.read(1_500_000)
+            root = ET.fromstring(raw)
+            for item in root.findall('.//item'):
+                _clean_search_result(item.findtext('title', ''), item.findtext('link', ''),
+                                     item.findtext('description', ''), seen, out, model_tokens)
+        except Exception as e:
+            errors.append(str(e))
     if not out:
-        raise RuntimeError('Geen relevante FRD/ZMA-resultaten voor dit typenummer gevonden.')
-    return out[:15]
-
+        raise RuntimeError('Geen bruikbare modelgerelateerde meetbronnen gevonden.' +
+                           ((' ' + '; '.join(errors[:2])) if errors else ''))
+    # Direct measurement files and archives first, then measurement pages.
+    rank = {'direct': 0, 'archive': 1, 'source': 2, 'archive_candidate': 3, 'page_candidate': 4}
+    out.sort(key=lambda x: rank.get(x['confidence'], 9))
+    return out[:20]
 
 def _measurement_search_ddg(query):
     """Fallback provider. Kept separate so a DDG timeout cannot block Bing."""
-    terms = query + ' loudspeaker driver FRD OR ZMA frequency response impedance file'
+    terms = query + ' loudspeaker driver measurement frequency response impedance FRD ZMA ZIP download'
     url = 'https://html.duckduckgo.com/html/?q=' + urllib.parse.quote(terms)
     req = urllib.request.Request(url, headers={
         'User-Agent': USER_AGENT,
@@ -174,7 +192,7 @@ def _measurement_search_ddg(query):
             link = urllib.parse.parse_qs(urllib.parse.urlparse(link).query).get('uddg', [link])[0]
         _clean_search_result(item.get('title', ''), link, item.get('snippet', ''), seen, out, model_tokens)
     if not out:
-        raise RuntimeError('DuckDuckGo gaf geen bruikbare zoekresultaten terug.')
+        raise RuntimeError('DuckDuckGo gaf geen modelgerelateerde meetbronnen terug.')
     return out[:15]
 
 
@@ -236,7 +254,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         b=json.dumps(obj,ensure_ascii=False).encode(); self.send_response(status); self.send_header('Content-Type','application/json; charset=utf-8'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.end_headers(); self.wfile.write(b)
     def do_GET(self):
         p=urllib.parse.urlparse(self.path)
-        if p.path=='/api/health': return self._json({'ok':True,'service':'SpeakerDesigner Online API','version':'2.6.2-online'})
+        if p.path=='/api/health': return self._json({'ok':True,'service':'SpeakerDesigner Online API','version':'2.6.3-online'})
         if p.path=='/api/search':
             q=urllib.parse.parse_qs(p.query).get('q',[''])[0].strip()
             if not q: return self._json({'error':'Vul merk en model in.'},400)
@@ -256,12 +274,28 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 ct,data=fetch_url(url)
                 if b'%PDF' in data[:2048] or 'pdf' in ct:
                     return self._json({'error':'Dit is een PDF en geen direct meetbestand. Zoek naar het oorspronkelijke FRD/ZMA-bestand.'},400)
-                if 'html' in ct or data[:100].lower().find(b'<html')>=0:
+                if 'html' in ct or data[:100].lstrip().lower().find(b'<html')>=0 or data[:100].lstrip().lower().startswith(b'<!doctype html'):
                     return self._json({'error':'De gevonden link is een webpagina, geen direct meetbestand. Kies een directe FRD/ZMA-link.'},400)
-                result=parse_measurement_text(data,url)
+                source_url = url
+                extracted_name = None
+                if data.startswith(b'PK\x03\x04') or 'zip' in ct or urllib.parse.urlparse(url).path.lower().endswith('.zip'):
+                    try:
+                        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                            candidates = [n for n in archive.namelist() if not n.endswith('/') and Path(n).suffix.lower() in ('.frd', '.zma')]
+                            if not candidates:
+                                return self._json({'error':'ZIP-archief bevat geen FRD- of ZMA-bestand.'},422)
+                            candidates.sort(key=lambda n: (0 if Path(n).suffix.lower()=='.frd' else 1, len(n)))
+                            extracted_name = candidates[0]
+                            if archive.getinfo(extracted_name).file_size > 5_000_000:
+                                return self._json({'error':'Meetbestand in ZIP is groter dan 5 MB.'},413)
+                            data = archive.read(extracted_name)
+                    except zipfile.BadZipFile:
+                        return self._json({'error':'De link lijkt een ZIP-archief, maar het bestand is beschadigd of ongeldig.'},422)
+                result=parse_measurement_text(data, extracted_name or url)
                 if result['point_count']<2:
                     return self._json({'error':'Minder dan twee numerieke meetregels gevonden; formaat niet herkend.'},422)
-                result.update({'bytes':len(data),'content_type':ct,'source_url':url})
+                result.update({'bytes':len(data),'content_type':ct,'source_url':source_url,
+                               'archive_member':extracted_name})
                 return self._json(result)
             except Exception as e: return self._json({'error':'Meetbestand ophalen mislukt: '+str(e)},502)
         if p.path=='/api/pdf':
@@ -281,4 +315,4 @@ class Server(socketserver.ThreadingMixIn,http.server.HTTPServer):
     daemon_threads=True; allow_reuse_address=True
 if __name__=='__main__':
     with Server(('0.0.0.0',PORT),Handler) as server:
-        print(f'SpeakerDesigner Online 2.6.2 listening on 0.0.0.0:{PORT}',flush=True); server.serve_forever()
+        print(f'SpeakerDesigner Online 2.6.3 listening on 0.0.0.0:{PORT}',flush=True); server.serve_forever()

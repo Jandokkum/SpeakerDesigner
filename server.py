@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""SpeakerDesigner 2.6.1 Online backend (stdlib, deployable)."""
+"""SpeakerDesigner 2.6.2 Online backend (stdlib, deployable)."""
 import http.server, socketserver, urllib.parse, urllib.request, urllib.error, json, re, os, socket, ipaddress, html, xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from pathlib import Path
 BASE=Path(__file__).resolve().parent
 PORT=int(os.environ.get('PORT','8080'))
-USER_AGENT='Mozilla/5.0 (compatible; SpeakerDesigner/2.6.1)'
+USER_AGENT='Mozilla/5.0 (compatible; SpeakerDesigner/2.6.2)'
 MAX_BYTES=12_000_000
 
 class DDGParser(HTMLParser):
@@ -70,34 +70,66 @@ def search(query):
             out.append({'title':title,'url':link,'snippet':snip,'is_pdf':link.lower().endswith('.pdf') or 'pdf' in title.lower()})
     return out[:12]
 
-def _clean_search_result(title, link, snippet, seen, out):
+def _query_model_tokens(query):
+    """Return distinctive alphanumeric model identifiers, excluding brand-only words."""
+    words = re.findall(r'[A-Za-z0-9]+', query or '')
+    tokens = []
+    for word in words:
+        # Model identifiers contain both letters and digits; e.g. A26RE4, H1411.
+        if len(word) >= 4 and re.search(r'[A-Za-z]', word) and re.search(r'\d', word):
+            tokens.append(word.lower())
+    return list(dict.fromkeys(tokens))
+
+
+def _clean_search_result(title, link, snippet, seen, out, model_tokens):
     title = re.sub(r'\s+', ' ', html.unescape(title or '')).strip()
     link = html.unescape((link or '').strip())
     snippet = re.sub(r'\s+', ' ', html.unescape(snippet or '')).strip()
     if not link or not title or link in seen:
         return
-    # Keep only normal public web links; the fetch endpoint validates again.
     try:
         u = urllib.parse.urlparse(link)
         if u.scheme not in ('http', 'https') or not u.hostname:
             return
     except Exception:
         return
-    seen.add(link)
+
+    # Hard relevance gate: at least one distinctive model identifier must occur
+    # in the result title, snippet or URL. Brand-only/general matches are rejected.
+    searchable = (title + ' ' + snippet + ' ' + u.path + ' ' + u.netloc).lower()
+    if model_tokens and not any(token in searchable for token in model_tokens):
+        return
+
     path = u.path.lower()
     ext = Path(path).suffix
     haystack = (title + ' ' + snippet + ' ' + path).lower()
-    kind = 'FRD' if ext == '.frd' or re.search(r'\bfrd\b', haystack) else (
-        'ZMA' if ext == '.zma' or re.search(r'\bzma\b', haystack) else 'Onbekend')
+    if ext == '.frd':
+        kind = 'FRD'
+    elif ext == '.zma':
+        kind = 'ZMA'
+    elif re.search(r'\bfrd\b', title.lower() + ' ' + snippet.lower()):
+        kind = 'FRD'
+    elif re.search(r'\bzma\b', title.lower() + ' ' + snippet.lower()):
+        kind = 'ZMA'
+    else:
+        # Do not present generic pages as measurement-file hits.
+        return
+
+    seen.add(link)
     out.append({
         'title': title, 'url': link, 'snippet': snippet,
-        'type': kind, 'direct_file': ext in ('.frd', '.zma', '.txt', '.csv')
+        'type': kind, 'direct_file': ext in ('.frd', '.zma')
     })
 
 
 def _measurement_search_bing(query):
-    """Bing RSS is the primary provider; it avoids DDG's fragile HTML page."""
-    terms = query + ' loudspeaker driver FRD ZMA frequency response impedance measurement'
+    """Bing RSS primary provider; return only model-matched FRD/ZMA references."""
+    model_tokens = _query_model_tokens(query)
+    if not model_tokens:
+        raise ValueError('Geen herkenbaar typenummer in de zoekopdracht. Vul merk én model in.')
+    # Require explicit measurement-file terminology and the model identifier.
+    model_phrase = ' OR '.join('"' + token + '"' for token in model_tokens)
+    terms = f'({model_phrase}) (FRD OR ZMA) (file OR download OR measurement)'
     url = 'https://www.bing.com/search?format=rss&q=' + urllib.parse.quote(terms)
     req = urllib.request.Request(url, headers={
         'User-Agent': USER_AGENT,
@@ -108,12 +140,14 @@ def _measurement_search_bing(query):
     root = ET.fromstring(raw)
     out, seen = [], set()
     for item in root.findall('.//item'):
-        title = item.findtext('title', '')
-        link = item.findtext('link', '')
-        desc = item.findtext('description', '')
-        _clean_search_result(title, link, desc, seen, out)
+        _clean_search_result(
+            item.findtext('title', ''),
+            item.findtext('link', ''),
+            item.findtext('description', ''),
+            seen, out, model_tokens
+        )
     if not out:
-        raise RuntimeError('Bing RSS gaf geen bruikbare zoekresultaten terug.')
+        raise RuntimeError('Geen relevante FRD/ZMA-resultaten voor dit typenummer gevonden.')
     return out[:15]
 
 
@@ -133,11 +167,12 @@ def _measurement_search_ddg(query):
     parser.feed(raw)
     parser.close()
     out, seen = [], set()
+    model_tokens = _query_model_tokens(query)
     for item in parser.items:
         link = (item.get('url') or '').strip()
         if 'duckduckgo.com/l/' in link:
             link = urllib.parse.parse_qs(urllib.parse.urlparse(link).query).get('uddg', [link])[0]
-        _clean_search_result(item.get('title', ''), link, item.get('snippet', ''), seen, out)
+        _clean_search_result(item.get('title', ''), link, item.get('snippet', ''), seen, out, model_tokens)
     if not out:
         raise RuntimeError('DuckDuckGo gaf geen bruikbare zoekresultaten terug.')
     return out[:15]
@@ -201,7 +236,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         b=json.dumps(obj,ensure_ascii=False).encode(); self.send_response(status); self.send_header('Content-Type','application/json; charset=utf-8'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.end_headers(); self.wfile.write(b)
     def do_GET(self):
         p=urllib.parse.urlparse(self.path)
-        if p.path=='/api/health': return self._json({'ok':True,'service':'SpeakerDesigner Online API','version':'2.6.1-online'})
+        if p.path=='/api/health': return self._json({'ok':True,'service':'SpeakerDesigner Online API','version':'2.6.2-online'})
         if p.path=='/api/search':
             q=urllib.parse.parse_qs(p.query).get('q',[''])[0].strip()
             if not q: return self._json({'error':'Vul merk en model in.'},400)
@@ -246,4 +281,4 @@ class Server(socketserver.ThreadingMixIn,http.server.HTTPServer):
     daemon_threads=True; allow_reuse_address=True
 if __name__=='__main__':
     with Server(('0.0.0.0',PORT),Handler) as server:
-        print(f'SpeakerDesigner Online 2.6.1 listening on 0.0.0.0:{PORT}',flush=True); server.serve_forever()
+        print(f'SpeakerDesigner Online 2.6.2 listening on 0.0.0.0:{PORT}',flush=True); server.serve_forever()

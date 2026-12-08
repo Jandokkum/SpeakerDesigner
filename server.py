@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""SpeakerDesigner 2.6.5 Online backend (stdlib, deployable)."""
+"""SpeakerDesigner 2.7.0 Online backend (stdlib, deployable)."""
 import http.server, socketserver, urllib.parse, urllib.request, urllib.error, json, re, os, socket, ipaddress, html, xml.etree.ElementTree as ET, zipfile, io
 from html.parser import HTMLParser
 from pathlib import Path
 BASE=Path(__file__).resolve().parent
 PORT=int(os.environ.get('PORT','8080'))
-USER_AGENT='Mozilla/5.0 (compatible; SpeakerDesigner/2.6.5)'
+USER_AGENT='Mozilla/5.0 (compatible; SpeakerDesigner/2.7.0)'
 MAX_BYTES=12_000_000
 
 class DDGParser(HTMLParser):
@@ -365,13 +365,53 @@ def pdf_text(data):
         doc=fitz.open(stream=data,filetype='pdf')
         return '\n'.join(p.get_text() for p in doc)[:200000]
     except Exception as e: raise RuntimeError('PDF uitlezen mislukt; server-dependency PyMuPDF ontbreekt mogelijk. '+str(e))
+
+class MeasurementLinkParser(HTMLParser):
+    def __init__(self):
+        super().__init__(); self.links=[]; self.current=None
+    def handle_starttag(self,tag,attrs):
+        if tag.lower()=='a':
+            href=dict(attrs).get('href','').strip()
+            if href: self.current={'href':href,'text':''}; self.links.append(self.current)
+    def handle_data(self,data):
+        if self.current: self.current['text']+=data
+    def handle_endtag(self,tag):
+        if tag.lower()=='a': self.current=None
+
+def discover_measurement_links(page_url):
+    validate_public_url(page_url)
+    ct,data=fetch_url(page_url,max_bytes=4_000_000)
+    if not ('html' in ct or re.search(br'(?is)<!doctype\\s+html|<html',data[:1000])):
+        raise ValueError('De bron is geen HTML-webpagina.')
+    raw=data.decode('utf-8','replace')
+    m=re.search(r'(?is)<title[^>]*>(.*?)</title>',raw)
+    title=re.sub(r'\\s+',' ',html.unescape(re.sub(r'(?is)<.*?>',' ',m.group(1)))).strip() if m else ''
+    parser=MeasurementLinkParser(); parser.feed(raw); parser.close()
+    out=[]; seen=set()
+    for item in parser.links:
+        absolute=urllib.parse.urljoin(page_url,html.unescape(item['href']))
+        u=urllib.parse.urlparse(absolute); path=u.path.lower()
+        label=re.sub(r'\\s+',' ',html.unescape(item['text'])).strip()
+        ext=Path(path).suffix.lower()
+        attachment='/attachments/' in path or 'attachment' in path
+        named=bool(re.search(r'(?i)\\b(frd|zma|zip)\\b',label+' '+path))
+        if ext not in ('.frd','.zma','.zip') and not (attachment and named): continue
+        if absolute in seen: continue
+        try: validate_public_url(absolute)
+        except Exception: continue
+        seen.add(absolute)
+        kind=ext[1:].upper() if ext in ('.frd','.zma') else ('ZIP' if ext=='.zip' else 'Bijlage')
+        out.append({'name':label or Path(path).name or 'Meetbestand','url':absolute,
+                    'format':kind,'direct_file':ext in ('.frd','.zma'),'source_page':page_url})
+    return {'page_url':page_url,'page_title':title,'links':out[:40],'link_count':min(len(out),40)}
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     def __init__(self,*args,**kwargs): super().__init__(*args,directory=str(BASE),**kwargs)
     def _json(self,obj,status=200):
         b=json.dumps(obj,ensure_ascii=False).encode(); self.send_response(status); self.send_header('Content-Type','application/json; charset=utf-8'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.end_headers(); self.wfile.write(b)
     def do_GET(self):
         p=urllib.parse.urlparse(self.path)
-        if p.path=='/api/health': return self._json({'ok':True,'service':'SpeakerDesigner Online API','version':'2.6.5-online'})
+        if p.path=='/api/health': return self._json({'ok':True,'service':'SpeakerDesigner Online API','version':'2.7.0-online'})
         if p.path=='/api/search':
             q=urllib.parse.parse_qs(p.query).get('q',[''])[0].strip()
             if not q: return self._json({'error':'Vul merk en model in.'},400)
@@ -384,6 +424,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if len(q)>160: return self._json({'error':'Zoekterm is te lang.'},400)
             try: return self._json(measurement_search(q))
             except Exception as e: return self._json({'error':'Zoeken naar meetbestanden is mislukt: '+str(e)},502)
+        if p.path=='/api/measurement-links':
+            url=urllib.parse.parse_qs(p.query).get('url',[''])[0]
+            try:
+                if not url: return self._json({'error':'Geef een bronpagina-URL op.'},400)
+                return self._json(discover_measurement_links(url))
+            except Exception as e: return self._json({'error':'Meetlinks zoeken mislukt: '+str(e)},502)
         if p.path=='/api/measurement-fetch':
             url=urllib.parse.parse_qs(p.query).get('url',[''])[0]
             try:
@@ -393,26 +439,41 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     return self._json({'error':'Dit is een PDF en geen direct meetbestand. Zoek naar het oorspronkelijke FRD/ZMA-bestand.'},400)
                 if 'html' in ct or data[:100].lstrip().lower().find(b'<html')>=0 or data[:100].lstrip().lower().startswith(b'<!doctype html'):
                     return self._json({'error':'De gevonden link is een webpagina, geen direct meetbestand. Kies een directe FRD/ZMA-link.'},400)
-                source_url = url
-                extracted_name = None
-                if data.startswith(b'PK\x03\x04') or 'zip' in ct or urllib.parse.urlparse(url).path.lower().endswith('.zip'):
+                source_url=url
+                files=[]
+                is_zip=data.startswith(b'PK\\x03\\x04') or 'zip' in ct or urllib.parse.urlparse(url).path.lower().endswith('.zip')
+                if is_zip:
                     try:
                         with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                            candidates = [n for n in archive.namelist() if not n.endswith('/') and Path(n).suffix.lower() in ('.frd', '.zma')]
-                            if not candidates:
-                                return self._json({'error':'ZIP-archief bevat geen FRD- of ZMA-bestand.'},422)
-                            candidates.sort(key=lambda n: (0 if Path(n).suffix.lower()=='.frd' else 1, len(n)))
-                            extracted_name = candidates[0]
-                            if archive.getinfo(extracted_name).file_size > 5_000_000:
-                                return self._json({'error':'Meetbestand in ZIP is groter dan 5 MB.'},413)
-                            data = archive.read(extracted_name)
+                            candidates=[n for n in archive.namelist() if not n.endswith('/') and Path(n).suffix.lower() in ('.frd','.zma')]
+                            candidates.sort(key=lambda n:(0 if Path(n).suffix.lower()=='.frd' else 1,len(n)))
+                            if not candidates: return self._json({'error':'ZIP-archief bevat geen FRD- of ZMA-bestand.'},422)
+                            if len(candidates)>20 or sum(archive.getinfo(n).file_size for n in candidates)>25_000_000:
+                                return self._json({'error':'ZIP bevat te veel of te grote meetbestanden.'},413)
+                            for name in candidates:
+                                info=archive.getinfo(name)
+                                if info.file_size>5_000_000: continue
+                                payload=archive.read(name); parsed=parse_measurement_text(payload,name)
+                                if parsed['point_count']<2: continue
+                                files.append({'name':name,'format':parsed['format_hint'],
+                                    'point_count':parsed['point_count'],'bytes':len(payload),
+                                    'frequency_min':min(x['values'][0] for x in parsed['rows']),
+                                    'frequency_max':max(x['values'][0] for x in parsed['rows']),
+                                    'rows':parsed['rows'],'raw_text':parsed['raw_text']})
                     except zipfile.BadZipFile:
                         return self._json({'error':'De link lijkt een ZIP-archief, maar het bestand is beschadigd of ongeldig.'},422)
-                result=parse_measurement_text(data, extracted_name or url)
+                    if not files: return self._json({'error':'Geen bruikbare FRD/ZMA-meetregels gevonden in het ZIP-archief.'},422)
+                    first=files[0]
+                    return self._json({'format_hint':first['format'],'point_count':first['point_count'],
+                        'rows':first['rows'],'raw_text':first['raw_text'],'bytes':first['bytes'],
+                        'content_type':ct,'source_url':source_url,'archive_member':first['name'],'files':files})
+                result=parse_measurement_text(data,url)
                 if result['point_count']<2:
                     return self._json({'error':'Minder dan twee numerieke meetregels gevonden; formaat niet herkend.'},422)
                 result.update({'bytes':len(data),'content_type':ct,'source_url':source_url,
-                               'archive_member':extracted_name})
+                    'archive_member':None,'files':[{'name':Path(urllib.parse.urlparse(url).path).name,
+                    'format':result['format_hint'],'point_count':result['point_count'],'bytes':len(data),
+                    'rows':result['rows'],'raw_text':result['raw_text']}]})
                 return self._json(result)
             except Exception as e: return self._json({'error':'Meetbestand ophalen mislukt: '+str(e)},502)
         if p.path=='/api/pdf':
@@ -432,4 +493,4 @@ class Server(socketserver.ThreadingMixIn,http.server.HTTPServer):
     daemon_threads=True; allow_reuse_address=True
 if __name__=='__main__':
     with Server(('0.0.0.0',PORT),Handler) as server:
-        print(f'SpeakerDesigner Online 2.6.5 listening on 0.0.0.0:{PORT}',flush=True); server.serve_forever()
+        print(f'SpeakerDesigner Online 2.7.0 listening on 0.0.0.0:{PORT}',flush=True); server.serve_forever()

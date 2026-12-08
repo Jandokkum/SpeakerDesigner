@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""SpeakerDesigner 2.6.4 Online backend (stdlib, deployable)."""
+"""SpeakerDesigner 2.6.5 Online backend (stdlib, deployable)."""
 import http.server, socketserver, urllib.parse, urllib.request, urllib.error, json, re, os, socket, ipaddress, html, xml.etree.ElementTree as ET, zipfile, io
 from html.parser import HTMLParser
 from pathlib import Path
 BASE=Path(__file__).resolve().parent
 PORT=int(os.environ.get('PORT','8080'))
-USER_AGENT='Mozilla/5.0 (compatible; SpeakerDesigner/2.6.4)'
+USER_AGENT='Mozilla/5.0 (compatible; SpeakerDesigner/2.6.5)'
 MAX_BYTES=12_000_000
 
 class DDGParser(HTMLParser):
@@ -226,11 +226,68 @@ def _measurement_search_brave(query):
     return out[:20]
 
 
+
+def _measurement_search_tavily(query):
+    """Search the web through Tavily; the API key remains server-side."""
+    api_key = os.environ.get('TAVILY_API_KEY', '').strip()
+    if not api_key:
+        raise RuntimeError('Tavily API-key niet ingesteld.')
+    model_tokens = _query_model_tokens(query)
+    if not model_tokens:
+        raise ValueError('Geen herkenbaar typenummer in de zoekopdracht. Vul merk én model in.')
+
+    terms = query + ' loudspeaker driver FRD ZMA frequency response impedance measurement download'
+    payload = json.dumps({
+        'api_key': api_key,
+        'query': terms,
+        'search_depth': 'basic',
+        'topic': 'general',
+        'max_results': 20,
+        'include_answer': False,
+        'include_raw_content': False
+    }).encode('utf-8')
+    req = urllib.request.Request(
+        'https://api.tavily.com/search',
+        data=payload,
+        headers={
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+            'User-Agent': USER_AGENT
+        },
+        method='POST'
+    )
+    with urllib.request.urlopen(req, timeout=9) as response:
+        payload = json.loads(response.read(2_000_000).decode('utf-8', 'replace'))
+
+    out, seen = [], set()
+    for item in payload.get('results', []):
+        candidate = []
+        _clean_search_result(
+            item.get('title', ''),
+            item.get('url', ''),
+            item.get('content', ''),
+            set(), candidate, model_tokens
+        )
+        # Tavily results must explicitly match at least one model token.
+        # This prevents unrelated speaker pages from being presented as matches.
+        if candidate and candidate[0].get('model_match') and candidate[0]['url'] not in seen:
+            seen.add(candidate[0]['url'])
+            out.append(candidate[0])
+    if not out:
+        raise RuntimeError('Tavily gaf geen resultaten met een herkenbare modelmatch terug.')
+    rank = {'direct': 0, 'archive': 1, 'source': 2, 'archive_candidate': 3,
+            'page_candidate': 4, 'unverified_candidate': 5}
+    out.sort(key=lambda x: (rank.get(x['confidence'], 9), not x.get('model_match', False)))
+    return out[:20]
+
+
 def measurement_search(query):
     """Run available providers concurrently; a slow or blocked engine cannot stall the search."""
     from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FuturesTimeout
     errors = []
     providers = []
+    if os.environ.get('TAVILY_API_KEY', '').strip():
+        providers.append(('Tavily Search API', _measurement_search_tavily))
     if os.environ.get('BRAVE_SEARCH_API_KEY', '').strip():
         providers.append(('Brave Search API', _measurement_search_brave))
     providers.extend([
@@ -266,9 +323,10 @@ def measurement_search(query):
     return {
         'results': merged[:25],
         'provider': ' + '.join(used),
-        'fallback_used': len(used) > 1 or (used and used[0] != 'Brave Search API'),
+        'fallback_used': len(used) > 1 or (used and used[0] != 'Tavily Search API'),
         'provider_errors': errors[:3],
-        'note': 'Resultaten zonder expliciete modelmatch zijn als mogelijke bron gemarkeerd; controleer het typenummer vóór import.'
+        'note': 'Resultaten zonder expliciete modelmatch zijn als mogelijke bron gemarkeerd; controleer het typenummer vóór import.',
+        'tavily_configured': bool(os.environ.get('TAVILY_API_KEY', '').strip())
     }
 
 
@@ -313,7 +371,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         b=json.dumps(obj,ensure_ascii=False).encode(); self.send_response(status); self.send_header('Content-Type','application/json; charset=utf-8'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.end_headers(); self.wfile.write(b)
     def do_GET(self):
         p=urllib.parse.urlparse(self.path)
-        if p.path=='/api/health': return self._json({'ok':True,'service':'SpeakerDesigner Online API','version':'2.6.4-online'})
+        if p.path=='/api/health': return self._json({'ok':True,'service':'SpeakerDesigner Online API','version':'2.6.5-online'})
         if p.path=='/api/search':
             q=urllib.parse.parse_qs(p.query).get('q',[''])[0].strip()
             if not q: return self._json({'error':'Vul merk en model in.'},400)
@@ -374,4 +432,4 @@ class Server(socketserver.ThreadingMixIn,http.server.HTTPServer):
     daemon_threads=True; allow_reuse_address=True
 if __name__=='__main__':
     with Server(('0.0.0.0',PORT),Handler) as server:
-        print(f'SpeakerDesigner Online 2.6.4 listening on 0.0.0.0:{PORT}',flush=True); server.serve_forever()
+        print(f'SpeakerDesigner Online 2.6.5 listening on 0.0.0.0:{PORT}',flush=True); server.serve_forever()

@@ -1,31 +1,28 @@
 #!/usr/bin/env python3
-"""SpeakerDesigner 2.5.2 Online backend (stdlib, deployable)."""
+"""SpeakerDesigner 2.6.0 Online backend (stdlib, deployable)."""
 import http.server, socketserver, urllib.parse, urllib.request, urllib.error, json, re, os, socket, ipaddress, html
 from html.parser import HTMLParser
 from pathlib import Path
 BASE=Path(__file__).resolve().parent
 PORT=int(os.environ.get('PORT','8080'))
-USER_AGENT='Mozilla/5.0 (compatible; SpeakerDesigner/2.5.2)'
+USER_AGENT='Mozilla/5.0 (compatible; SpeakerDesigner/2.6.0)'
 MAX_BYTES=12_000_000
 
 class DDGParser(HTMLParser):
-    def __init__(self):
-        super().__init__(); self.items=[]; self.current=None; self.capture=None; self.result_depth=0; self.snippet_depth=0
+    def __init__(self): super().__init__(); self.items=[]; self.current=None; self.capture=None; self.depth=0
     def handle_starttag(self,tag,attrs):
         a=dict(attrs); cls=a.get('class','')
-        if 'result' in cls.split(): self.result_depth+=1
-        if 'result__snippet' in cls.split() or 'result-snippet' in cls.split():
-            self.capture='snippet'; self.snippet_depth=1
-        elif self.capture=='snippet': self.snippet_depth+=1
         if tag=='a' and ('result__a' in cls or 'result__url' in cls):
-            self.current={'title':'','url':a.get('href',''),'snippet':''}
-            self.capture='title'
+            if self.current: self.items.append(self.current)
+            self.current={'title':'','url':a.get('href',''),'snippet':''}; self.capture='title'
+        elif self.current and tag in ('a','div','span') and 'result__snippet' in cls:
+            self.capture='snippet'; self.depth=0
+        elif self.capture=='snippet': self.depth+=1
     def handle_endtag(self,tag):
         if self.capture=='title' and tag=='a': self.capture=None
-        elif self.capture=='snippet':
-            self.snippet_depth-=1
-            if self.snippet_depth<=0: self.capture=None
-        if tag in ('div','section') and self.result_depth>0: self.result_depth-=1
+        elif self.capture=='snippet' and tag in ('div','span'):
+            self.depth-=1
+            if self.depth<=0: self.capture=None
     def handle_data(self,data):
         if self.current and self.capture in ('title','snippet'): self.current[self.capture]+=data
     def close(self):
@@ -63,7 +60,6 @@ def search(query):
     req=urllib.request.Request(url,headers={'User-Agent':USER_AGENT})
     with OPENER.open(req,timeout=20) as r: raw=r.read(3_000_000).decode('utf-8','replace')
     parser=DDGParser(); parser.feed(raw); parser.close(); out=[]
-    if any(x in raw.lower() for x in ('captcha','anomaly detected','bots use duckduckgo')): raise RuntimeError('Zoekmachine blokkeert automatisch zoeken (captcha).')
     for x in parser.items:
         link=x.get('url','').strip()
         if 'duckduckgo.com/l/' in link:
@@ -72,8 +68,68 @@ def search(query):
         title=re.sub(r'\s+',' ',x.get('title','')).strip(); snip=re.sub(r'\s+',' ',x.get('snippet','')).strip()
         if link and title and link not in [z['url'] for z in out]:
             out.append({'title':title,'url':link,'snippet':snip,'is_pdf':link.lower().endswith('.pdf') or 'pdf' in title.lower()})
-    if not out: raise RuntimeError('Geen zoekresultaten herkend. De zoekpagina is mogelijk gewijzigd of bevat geen resultaten.')
     return out[:12]
+
+def measurement_search(query):
+    """Search specifically for downloadable FRD/ZMA loudspeaker measurements."""
+    terms = query + ' loudspeaker driver FRD OR ZMA frequency response impedance file'
+    url = 'https://html.duckduckgo.com/html/?q=' + urllib.parse.quote(terms)
+    req = urllib.request.Request(url, headers={'User-Agent': USER_AGENT})
+    with OPENER.open(req, timeout=20) as r:
+        raw = r.read(3_000_000).decode('utf-8', 'replace')
+    if any(x in raw.lower() for x in ('captcha', 'anomaly detected', 'bots use duckduckgo')):
+        raise RuntimeError('Zoekmachine blokkeert automatisch zoeken (captcha).')
+    parser = DDGParser()
+    parser.feed(raw)
+    parser.close()
+    out, seen = [], set()
+    for item in parser.items:
+        link = (item.get('url') or '').strip()
+        if 'duckduckgo.com/l/' in link:
+            link = urllib.parse.parse_qs(urllib.parse.urlparse(link).query).get('uddg', [link])[0]
+        title = re.sub(r'\s+', ' ', item.get('title', '')).strip()
+        snippet = re.sub(r'\s+', ' ', item.get('snippet', '')).strip()
+        if not link or not title or link in seen:
+            continue
+        seen.add(link)
+        path = urllib.parse.urlparse(link).path.lower()
+        ext = Path(path).suffix
+        haystack = (title + ' ' + snippet + ' ' + path).lower()
+        kind = 'FRD' if ext == '.frd' or re.search(r'\bfrd\b', haystack) else (
+            'ZMA' if ext == '.zma' or re.search(r'\bzma\b', haystack) else 'Onbekend')
+        out.append({
+            'title': title, 'url': link, 'snippet': snippet,
+            'type': kind, 'direct_file': ext in ('.frd', '.zma', '.txt', '.csv')
+        })
+    return out[:15]
+
+
+def parse_measurement_text(data, url):
+    """Parse numeric measurement rows without silently converting or resampling them."""
+    text = data.decode('utf-8-sig', 'replace')
+    rows = []
+    for line_no, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith(('#', '*', ';', '//', '!')):
+            continue
+        # Accept whitespace, comma, semicolon or tab separated numeric columns.
+        vals = re.findall(r'[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?', line)
+        if len(vals) < 2:
+            continue
+        try:
+            nums = [float(v) for v in vals[:8]]
+        except ValueError:
+            continue
+        if nums[0] <= 0 or not all(abs(v) < 1e12 for v in nums):
+            continue
+        rows.append({'line': line_no, 'values': nums})
+    ext = Path(urllib.parse.urlparse(url).path).suffix.lower()
+    hint = 'FRD' if ext == '.frd' else ('ZMA' if ext == '.zma' else 'Onbekend')
+    return {
+        'format_hint': hint, 'point_count': len(rows), 'rows': rows[:20000],
+        'raw_text': text[:500000], 'truncated': len(text) > 500000
+    }
+
 def html_text(data):
     raw=data.decode('utf-8','replace'); raw=re.sub(r'(?is)<script.*?</script>|<style.*?</style>', ' ', raw); raw=re.sub(r'(?is)<[^>]+>', ' ', raw)
     return html.unescape(re.sub(r'\s+',' ',raw))[:120000]
@@ -89,18 +145,39 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         b=json.dumps(obj,ensure_ascii=False).encode(); self.send_response(status); self.send_header('Content-Type','application/json; charset=utf-8'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.end_headers(); self.wfile.write(b)
     def do_GET(self):
         p=urllib.parse.urlparse(self.path)
-        if p.path=='/api/health': return self._json({'ok':True,'service':'SpeakerDesigner Online API','version':'2.5.2-online'})
+        if p.path=='/api/health': return self._json({'ok':True,'service':'SpeakerDesigner Online API','version':'2.6.0-online'})
         if p.path=='/api/search':
             q=urllib.parse.parse_qs(p.query).get('q',[''])[0].strip()
             if not q: return self._json({'error':'Vul merk en model in.'},400)
             if len(q)>160: return self._json({'error':'Zoekterm is te lang.'},400)
             try: return self._json({'results':search(q)})
             except Exception as e: return self._json({'error':'Online zoeken is mislukt: '+str(e)},502)
+        if p.path=='/api/measurement-search':
+            q=urllib.parse.parse_qs(p.query).get('q',[''])[0].strip()
+            if not q: return self._json({'error':'Vul merk en typenummer in.'},400)
+            if len(q)>160: return self._json({'error':'Zoekterm is te lang.'},400)
+            try: return self._json({'results':measurement_search(q)})
+            except Exception as e: return self._json({'error':'Zoeken naar meetbestanden is mislukt: '+str(e)},502)
+        if p.path=='/api/measurement-fetch':
+            url=urllib.parse.parse_qs(p.query).get('url',[''])[0]
+            try:
+                validate_public_url(url)
+                ct,data=fetch_url(url)
+                if b'%PDF' in data[:2048] or 'pdf' in ct:
+                    return self._json({'error':'Dit is een PDF en geen direct meetbestand. Zoek naar het oorspronkelijke FRD/ZMA-bestand.'},400)
+                if 'html' in ct or data[:100].lower().find(b'<html')>=0:
+                    return self._json({'error':'De gevonden link is een webpagina, geen direct meetbestand. Kies een directe FRD/ZMA-link.'},400)
+                result=parse_measurement_text(data,url)
+                if result['point_count']<2:
+                    return self._json({'error':'Minder dan twee numerieke meetregels gevonden; formaat niet herkend.'},422)
+                result.update({'bytes':len(data),'content_type':ct,'source_url':url})
+                return self._json(result)
+            except Exception as e: return self._json({'error':'Meetbestand ophalen mislukt: '+str(e)},502)
         if p.path=='/api/pdf':
             url=urllib.parse.parse_qs(p.query).get('url',[''])[0]
             try:
                 ct,data=fetch_url(url)
-                if b'%PDF' in data[:2048:] or 'pdf' in ct or urllib.parse.urlparse(url).path.lower().endswith('.pdf'): textout=pdf_text(data)
+                if b'%PDF' in data[:2048]: textout=pdf_text(data)
                 elif 'html' in ct or data[:100].lower().find(b'<html')>=0: textout=html_text(data)
                 else: return self._json({'error':'Bron is geen PDF of HTML.'},400)
                 return self._json({'text':textout,'bytes':len(data),'content_type':ct})
@@ -113,4 +190,4 @@ class Server(socketserver.ThreadingMixIn,http.server.HTTPServer):
     daemon_threads=True; allow_reuse_address=True
 if __name__=='__main__':
     with Server(('0.0.0.0',PORT),Handler) as server:
-        print(f'SpeakerDesigner Online 2.5.2 listening on 0.0.0.0:{PORT}',flush=True); server.serve_forever()
+        print(f'SpeakerDesigner Online 2.6.0 listening on 0.0.0.0:{PORT}',flush=True); server.serve_forever()

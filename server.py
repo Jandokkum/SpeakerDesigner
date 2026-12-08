@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""SpeakerDesigner 2.6.3 Online backend (stdlib, deployable)."""
+"""SpeakerDesigner 2.6.4 Online backend (stdlib, deployable)."""
 import http.server, socketserver, urllib.parse, urllib.request, urllib.error, json, re, os, socket, ipaddress, html, xml.etree.ElementTree as ET, zipfile, io
 from html.parser import HTMLParser
 from pathlib import Path
 BASE=Path(__file__).resolve().parent
 PORT=int(os.environ.get('PORT','8080'))
-USER_AGENT='Mozilla/5.0 (compatible; SpeakerDesigner/2.6.3)'
+USER_AGENT='Mozilla/5.0 (compatible; SpeakerDesigner/2.6.4)'
 MAX_BYTES=12_000_000
 
 class DDGParser(HTMLParser):
@@ -101,8 +101,6 @@ def _clean_search_result(title, link, snippet, seen, out, model_tokens):
 
     searchable = (title + ' ' + snippet + ' ' + u.path + ' ' + u.netloc).lower()
     matched_tokens = [token for token in model_tokens if token in searchable]
-    if model_tokens and not matched_tokens:
-        return
 
     path = u.path.lower()
     ext = Path(path).suffix
@@ -125,13 +123,19 @@ def _clean_search_result(title, link, snippet, seen, out, model_tokens):
         kind, confidence = 'Meetbestanden-archief', 'archive_candidate'
     elif any(term in words for term in measurement_terms):
         kind, confidence = 'Meetpagina', 'page_candidate'
+    elif any(term in words for term in ('speaker', 'loudspeaker', 'driver', 'woofer', 'tweeter')) and model_tokens:
+        kind, confidence = 'Mogelijke meetbron', 'unverified_candidate'
     else:
         return
 
+    if model_tokens and not matched_tokens:
+        confidence = 'unverified_candidate'
+        kind = 'Mogelijke meetbron'
     seen.add(link)
     out.append({'title': title, 'url': link, 'snippet': snippet,
                 'type': kind, 'direct_file': ext in ('.frd', '.zma'),
                 'archive': is_zip, 'confidence': confidence,
+                'model_match': bool(matched_tokens),
                 'matched_model_tokens': matched_tokens})
 
 def _measurement_search_bing(query):
@@ -196,21 +200,76 @@ def _measurement_search_ddg(query):
     return out[:15]
 
 
+def _measurement_search_brave(query):
+    """Official Brave Search API. Activated only when an API key is configured."""
+    api_key = os.environ.get('BRAVE_SEARCH_API_KEY', '').strip()
+    if not api_key:
+        raise RuntimeError('Brave API-key niet ingesteld.')
+    model_tokens = _query_model_tokens(query)
+    if not model_tokens:
+        raise ValueError('Geen herkenbaar typenummer in de zoekopdracht. Vul merk én model in.')
+    terms = query + ' loudspeaker driver FRD ZMA frequency response impedance measurement'
+    url = 'https://api.search.brave.com/res/v1/web/search?q=' + urllib.parse.quote(terms) + '&count=20'
+    req = urllib.request.Request(url, headers={
+        'Accept': 'application/json',
+        'X-Subscription-Token': api_key,
+        'User-Agent': USER_AGENT
+    })
+    with urllib.request.urlopen(req, timeout=7) as r:
+        payload = json.loads(r.read(2_000_000).decode('utf-8', 'replace'))
+    out, seen = [], set()
+    for item in payload.get('web', {}).get('results', []):
+        _clean_search_result(item.get('title', ''), item.get('url', ''),
+                             item.get('description', ''), seen, out, model_tokens)
+    if not out:
+        raise RuntimeError('Brave gaf geen bruikbare meetbronnen terug.')
+    return out[:20]
+
+
 def measurement_search(query):
-    """Bing RSS first, DuckDuckGo fallback; report provider and avoid long hangs."""
+    """Run available providers concurrently; a slow or blocked engine cannot stall the search."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FuturesTimeout
     errors = []
+    providers = []
+    if os.environ.get('BRAVE_SEARCH_API_KEY', '').strip():
+        providers.append(('Brave Search API', _measurement_search_brave))
+    providers.extend([
+        ('Bing RSS', _measurement_search_bing),
+        ('DuckDuckGo', _measurement_search_ddg)
+    ])
+    merged, seen, used = [], set(), []
+    pool = ThreadPoolExecutor(max_workers=len(providers))
+    futures = {pool.submit(fn, query): name for name, fn in providers}
     try:
-        results = _measurement_search_bing(query)
-        return {'results': results, 'provider': 'Bing RSS', 'fallback_used': False}
-    except Exception as e:
-        errors.append('Bing RSS: ' + str(e))
-    try:
-        results = _measurement_search_ddg(query)
-        return {'results': results, 'provider': 'DuckDuckGo', 'fallback_used': True,
-                'provider_warning': errors[0]}
-    except Exception as e:
-        errors.append('DuckDuckGo: ' + str(e))
-    raise RuntimeError('Alle zoekdiensten zijn mislukt. ' + ' | '.join(errors))
+        for future in as_completed(futures, timeout=12):
+            name = futures[future]
+            try:
+                results = future.result()
+                used.append(name)
+                for item in results:
+                    if item['url'] not in seen:
+                        seen.add(item['url'])
+                        merged.append(item)
+            except Exception as exc:
+                errors.append(name + ': ' + str(exc))
+    except FuturesTimeout:
+        errors.append('Zoekdeadline van 12 seconden bereikt.')
+    finally:
+        for future in futures:
+            future.cancel()
+        pool.shutdown(wait=False, cancel_futures=True)
+    if not merged:
+        raise RuntimeError('Alle zoekdiensten zijn mislukt. ' + ' | '.join(errors[:3]))
+    rank = {'direct': 0, 'archive': 1, 'source': 2, 'archive_candidate': 3,
+            'page_candidate': 4, 'unverified_candidate': 5}
+    merged.sort(key=lambda x: (rank.get(x['confidence'], 9), not x.get('model_match', False)))
+    return {
+        'results': merged[:25],
+        'provider': ' + '.join(used),
+        'fallback_used': len(used) > 1 or (used and used[0] != 'Brave Search API'),
+        'provider_errors': errors[:3],
+        'note': 'Resultaten zonder expliciete modelmatch zijn als mogelijke bron gemarkeerd; controleer het typenummer vóór import.'
+    }
 
 
 def parse_measurement_text(data, url):
@@ -254,7 +313,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         b=json.dumps(obj,ensure_ascii=False).encode(); self.send_response(status); self.send_header('Content-Type','application/json; charset=utf-8'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.end_headers(); self.wfile.write(b)
     def do_GET(self):
         p=urllib.parse.urlparse(self.path)
-        if p.path=='/api/health': return self._json({'ok':True,'service':'SpeakerDesigner Online API','version':'2.6.3-online'})
+        if p.path=='/api/health': return self._json({'ok':True,'service':'SpeakerDesigner Online API','version':'2.6.4-online'})
         if p.path=='/api/search':
             q=urllib.parse.parse_qs(p.query).get('q',[''])[0].strip()
             if not q: return self._json({'error':'Vul merk en model in.'},400)
@@ -315,4 +374,4 @@ class Server(socketserver.ThreadingMixIn,http.server.HTTPServer):
     daemon_threads=True; allow_reuse_address=True
 if __name__=='__main__':
     with Server(('0.0.0.0',PORT),Handler) as server:
-        print(f'SpeakerDesigner Online 2.6.3 listening on 0.0.0.0:{PORT}',flush=True); server.serve_forever()
+        print(f'SpeakerDesigner Online 2.6.4 listening on 0.0.0.0:{PORT}',flush=True); server.serve_forever()

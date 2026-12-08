@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""SpeakerDesigner 2.6.0 Online backend (stdlib, deployable)."""
-import http.server, socketserver, urllib.parse, urllib.request, urllib.error, json, re, os, socket, ipaddress, html
+"""SpeakerDesigner 2.6.1 Online backend (stdlib, deployable)."""
+import http.server, socketserver, urllib.parse, urllib.request, urllib.error, json, re, os, socket, ipaddress, html, xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from pathlib import Path
 BASE=Path(__file__).resolve().parent
 PORT=int(os.environ.get('PORT','8080'))
-USER_AGENT='Mozilla/5.0 (compatible; SpeakerDesigner/2.6.0)'
+USER_AGENT='Mozilla/5.0 (compatible; SpeakerDesigner/2.6.1)'
 MAX_BYTES=12_000_000
 
 class DDGParser(HTMLParser):
@@ -70,15 +70,65 @@ def search(query):
             out.append({'title':title,'url':link,'snippet':snip,'is_pdf':link.lower().endswith('.pdf') or 'pdf' in title.lower()})
     return out[:12]
 
-def measurement_search(query):
-    """Search specifically for downloadable FRD/ZMA loudspeaker measurements."""
+def _clean_search_result(title, link, snippet, seen, out):
+    title = re.sub(r'\s+', ' ', html.unescape(title or '')).strip()
+    link = html.unescape((link or '').strip())
+    snippet = re.sub(r'\s+', ' ', html.unescape(snippet or '')).strip()
+    if not link or not title or link in seen:
+        return
+    # Keep only normal public web links; the fetch endpoint validates again.
+    try:
+        u = urllib.parse.urlparse(link)
+        if u.scheme not in ('http', 'https') or not u.hostname:
+            return
+    except Exception:
+        return
+    seen.add(link)
+    path = u.path.lower()
+    ext = Path(path).suffix
+    haystack = (title + ' ' + snippet + ' ' + path).lower()
+    kind = 'FRD' if ext == '.frd' or re.search(r'\bfrd\b', haystack) else (
+        'ZMA' if ext == '.zma' or re.search(r'\bzma\b', haystack) else 'Onbekend')
+    out.append({
+        'title': title, 'url': link, 'snippet': snippet,
+        'type': kind, 'direct_file': ext in ('.frd', '.zma', '.txt', '.csv')
+    })
+
+
+def _measurement_search_bing(query):
+    """Bing RSS is the primary provider; it avoids DDG's fragile HTML page."""
+    terms = query + ' loudspeaker driver FRD ZMA frequency response impedance measurement'
+    url = 'https://www.bing.com/search?format=rss&q=' + urllib.parse.quote(terms)
+    req = urllib.request.Request(url, headers={
+        'User-Agent': USER_AGENT,
+        'Accept': 'application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8'
+    })
+    with OPENER.open(req, timeout=12) as r:
+        raw = r.read(2_000_000)
+    root = ET.fromstring(raw)
+    out, seen = [], set()
+    for item in root.findall('.//item'):
+        title = item.findtext('title', '')
+        link = item.findtext('link', '')
+        desc = item.findtext('description', '')
+        _clean_search_result(title, link, desc, seen, out)
+    if not out:
+        raise RuntimeError('Bing RSS gaf geen bruikbare zoekresultaten terug.')
+    return out[:15]
+
+
+def _measurement_search_ddg(query):
+    """Fallback provider. Kept separate so a DDG timeout cannot block Bing."""
     terms = query + ' loudspeaker driver FRD OR ZMA frequency response impedance file'
     url = 'https://html.duckduckgo.com/html/?q=' + urllib.parse.quote(terms)
-    req = urllib.request.Request(url, headers={'User-Agent': USER_AGENT})
-    with OPENER.open(req, timeout=20) as r:
-        raw = r.read(3_000_000).decode('utf-8', 'replace')
+    req = urllib.request.Request(url, headers={
+        'User-Agent': USER_AGENT,
+        'Accept': 'text/html,application/xhtml+xml'
+    })
+    with OPENER.open(req, timeout=8) as r:
+        raw = r.read(2_000_000).decode('utf-8', 'replace')
     if any(x in raw.lower() for x in ('captcha', 'anomaly detected', 'bots use duckduckgo')):
-        raise RuntimeError('Zoekmachine blokkeert automatisch zoeken (captcha).')
+        raise RuntimeError('DuckDuckGo blokkeert automatisch zoeken (captcha).')
     parser = DDGParser()
     parser.feed(raw)
     parser.close()
@@ -87,21 +137,27 @@ def measurement_search(query):
         link = (item.get('url') or '').strip()
         if 'duckduckgo.com/l/' in link:
             link = urllib.parse.parse_qs(urllib.parse.urlparse(link).query).get('uddg', [link])[0]
-        title = re.sub(r'\s+', ' ', item.get('title', '')).strip()
-        snippet = re.sub(r'\s+', ' ', item.get('snippet', '')).strip()
-        if not link or not title or link in seen:
-            continue
-        seen.add(link)
-        path = urllib.parse.urlparse(link).path.lower()
-        ext = Path(path).suffix
-        haystack = (title + ' ' + snippet + ' ' + path).lower()
-        kind = 'FRD' if ext == '.frd' or re.search(r'\bfrd\b', haystack) else (
-            'ZMA' if ext == '.zma' or re.search(r'\bzma\b', haystack) else 'Onbekend')
-        out.append({
-            'title': title, 'url': link, 'snippet': snippet,
-            'type': kind, 'direct_file': ext in ('.frd', '.zma', '.txt', '.csv')
-        })
+        _clean_search_result(item.get('title', ''), link, item.get('snippet', ''), seen, out)
+    if not out:
+        raise RuntimeError('DuckDuckGo gaf geen bruikbare zoekresultaten terug.')
     return out[:15]
+
+
+def measurement_search(query):
+    """Bing RSS first, DuckDuckGo fallback; report provider and avoid long hangs."""
+    errors = []
+    try:
+        results = _measurement_search_bing(query)
+        return {'results': results, 'provider': 'Bing RSS', 'fallback_used': False}
+    except Exception as e:
+        errors.append('Bing RSS: ' + str(e))
+    try:
+        results = _measurement_search_ddg(query)
+        return {'results': results, 'provider': 'DuckDuckGo', 'fallback_used': True,
+                'provider_warning': errors[0]}
+    except Exception as e:
+        errors.append('DuckDuckGo: ' + str(e))
+    raise RuntimeError('Alle zoekdiensten zijn mislukt. ' + ' | '.join(errors))
 
 
 def parse_measurement_text(data, url):
@@ -145,7 +201,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         b=json.dumps(obj,ensure_ascii=False).encode(); self.send_response(status); self.send_header('Content-Type','application/json; charset=utf-8'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.end_headers(); self.wfile.write(b)
     def do_GET(self):
         p=urllib.parse.urlparse(self.path)
-        if p.path=='/api/health': return self._json({'ok':True,'service':'SpeakerDesigner Online API','version':'2.6.0-online'})
+        if p.path=='/api/health': return self._json({'ok':True,'service':'SpeakerDesigner Online API','version':'2.6.1-online'})
         if p.path=='/api/search':
             q=urllib.parse.parse_qs(p.query).get('q',[''])[0].strip()
             if not q: return self._json({'error':'Vul merk en model in.'},400)
@@ -156,7 +212,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             q=urllib.parse.parse_qs(p.query).get('q',[''])[0].strip()
             if not q: return self._json({'error':'Vul merk en typenummer in.'},400)
             if len(q)>160: return self._json({'error':'Zoekterm is te lang.'},400)
-            try: return self._json({'results':measurement_search(q)})
+            try: return self._json(measurement_search(q))
             except Exception as e: return self._json({'error':'Zoeken naar meetbestanden is mislukt: '+str(e)},502)
         if p.path=='/api/measurement-fetch':
             url=urllib.parse.parse_qs(p.query).get('url',[''])[0]
@@ -190,4 +246,4 @@ class Server(socketserver.ThreadingMixIn,http.server.HTTPServer):
     daemon_threads=True; allow_reuse_address=True
 if __name__=='__main__':
     with Server(('0.0.0.0',PORT),Handler) as server:
-        print(f'SpeakerDesigner Online 2.6.0 listening on 0.0.0.0:{PORT}',flush=True); server.serve_forever()
+        print(f'SpeakerDesigner Online 2.6.1 listening on 0.0.0.0:{PORT}',flush=True); server.serve_forever()

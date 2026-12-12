@@ -346,7 +346,7 @@ def parse_measurement_text(data, url):
             skipped += 1
             continue
         # FRD/ZMA convention: dot decimal; fields separated by whitespace, tab or semicolon.
-        fields = re.split(r'[\\s;]+', line)
+        fields = re.split(r'[\s,;]+', line)
         if len(fields) < 2:
             skipped += 1
             continue
@@ -354,7 +354,7 @@ def parse_measurement_text(data, url):
             nums = [float(value) for value in fields]
         except ValueError:
             # Header/comment lines are allowed, but a partly numeric row is not.
-            if re.match(r'^[+\\-]?(?:\\d|\\.)', line):
+            if re.match(r'^[+\-]?(?:\d|\.)', line):
                 raise ValueError(f'Ongeldige numerieke rij op regel {line_no}.')
             skipped += 1
             continue

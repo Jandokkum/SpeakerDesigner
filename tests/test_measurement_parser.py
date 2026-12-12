@@ -1,7 +1,13 @@
 import unittest
 import io
 import zipfile
+import json
+import threading
+import urllib.parse
+import urllib.request
+from unittest.mock import patch
 
+import server as backend
 from server import parse_measurement_text, parse_measurement_zip, _model_token_matches, _clean_search_result
 
 
@@ -120,6 +126,53 @@ class MeasurementSearchMatchTests(unittest.TestCase):
         )
         self.assertTrue(results[0]["model_match"])
         self.assertEqual(results[0]["matched_model_tokens"], ["p14rc"])
+
+
+class MeasurementHttpApiTests(unittest.TestCase):
+    def setUp(self):
+        self.httpd = backend.Server(("127.0.0.1", 0), backend.Handler)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = "http://127.0.0.1:" + str(self.httpd.server_address[1])
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(timeout=2)
+
+    def request_measurement(self, source_url, payload, content_type="text/plain"):
+        with patch.object(backend, "validate_public_url", return_value=None), \
+             patch.object(backend, "fetch_url", return_value=(content_type, payload)):
+            url = self.base + "/api/measurement-fetch?url=" + urllib.parse.quote(source_url, safe="")
+            try:
+                response = urllib.request.urlopen(url, timeout=3)
+                return response.status, json.loads(response.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    def test_http_api_returns_valid_frd_rows_and_source(self):
+        payload = b"100 80 0\\n200 81 1\\n400 82 2\\n800 83 3\\n1600 84 4\\n"
+        status, result = self.request_measurement("https://example.org/woofer.frd", payload)
+        self.assertEqual(status, 200)
+        self.assertEqual(result["format_hint"], "FRD")
+        self.assertEqual(result["point_count"], 5)
+        self.assertEqual(result["rows"][0]["values"], [100.0, 80.0, 0.0])
+        self.assertEqual(result["source_url"], "https://example.org/woofer.frd")
+
+    def test_http_api_returns_valid_zma_rows(self):
+        payload = b"100 8 0\\n200 8.1 1\\n400 8.2 2\\n800 8.3 3\\n1600 8.4 4\\n"
+        status, result = self.request_measurement("https://example.org/woofer.zma", payload)
+        self.assertEqual(status, 200)
+        self.assertEqual(result["format_hint"], "ZMA")
+        self.assertEqual(result["rows"][0]["values"], [100.0, 8.0, 0.0])
+
+    def test_http_api_returns_specific_validation_error(self):
+        payload = b"100 80\\n200 81\\n200 82\\n800 83\\n1600 84\\n"
+        status, result = self.request_measurement("https://example.org/broken.frd", payload)
+        self.assertEqual(status, 422)
+        self.assertIn("Frequenties moeten strikt oplopen", result["error"])
+        self.assertEqual(result["validation"], "strict-v1")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -153,10 +153,22 @@ async function searchMeasurementFiles(){
   $('measurementSearchStatus').textContent=results.length+' resultaten · zoekdienst: '+(j.provider||'onbekend');
   if(j.provider_errors&&j.provider_errors.length)$('measurementSearchStatus').textContent+=' · waarschuwing: '+j.provider_errors.join(' | ');
   if(!results.length){$('measurementSearchResults').innerHTML='<p class="muted">Geen meetbronnen gevonden. Probeer merk plus volledig typenummer.</p>';return;}
-  $('measurementSearchResults').innerHTML=results.map((x,i)=>'<div class="driverbox"><strong>'+escapeHtml(x.title)+'</strong><p class="info">'+escapeHtml(x.type||'Mogelijke meetbron')+' · '+(x.model_match?'Exacte modelmatch':'Model niet bevestigd — eerst controleren')+'</p><p class="info">'+escapeHtml(x.snippet||'Geen samenvatting beschikbaar')+'</p><div class="btnrow"><a href="'+escapeHtml(x.url)+'" target="_blank" rel="noopener">Open bron</a><button class="action small" data-measurement-import="'+i+'">Controleer / importeer</button></div></div>').join('');
+  $('measurementSearchResults').innerHTML=results.map((x,i)=>'<div class="driverbox"><strong>'+escapeHtml(x.title)+'</strong><p class="info">'+escapeHtml(x.type||'Mogelijke meetbron')+' · '+(x.model_match?'Exacte modelmatch':'Model niet bevestigd — eerst controleren')+'</p><p class="info">'+escapeHtml(x.snippet||'Geen samenvatting beschikbaar')+'</p><div class="btnrow"><a href="'+escapeHtml(x.url)+'" target="_blank" rel="noopener">Open bron</a>'+(x.direct_file||x.archive?'<button class="action small" data-measurement-import="'+i+'">Controleer / importeer</button>':'<button class="action small" data-measurement-links="'+i+'">Zoek FRD/ZMA-links op deze pagina</button>')+'</div><div id="measurement-links-'+i+'" class="info"></div></div>').join('');
   $('measurementSearchResults').querySelectorAll('[data-measurement-import]').forEach(btn=>btn.addEventListener('click',()=>importMeasurementResult(results[Number(btn.dataset.measurementImport)])));
+  $('measurementSearchResults').querySelectorAll('[data-measurement-links]').forEach(btn=>btn.addEventListener('click',()=>discoverMeasurementLinks(results[Number(btn.dataset.measurementLinks)],Number(btn.dataset.measurementLinks))));
  }catch(e){$('measurementSearchStatus').textContent='Zoeken mislukt: '+e.message;}
  finally{$('measurementSearchButton').disabled=false;}
+}
+async function discoverMeasurementLinks(item,index){
+ const box=$('measurement-links-'+index);if(!box)return;
+ box.textContent='Bronpagina wordt doorzocht op directe FRD-, ZMA- en ZIP-links…';
+ try{
+  const r=await fetch('/api/measurement-links?url='+encodeURIComponent(item.url),{cache:'no-store'});const j=await r.json();
+  if(!r.ok)throw new Error(j.error||'Pagina kon niet worden uitgelezen');
+  if(!j.links||!j.links.length){box.textContent='Geen directe FRD/ZMA/ZIP-links op deze pagina gevonden.';return;}
+  box.innerHTML='<p>'+j.links.length+' mogelijke meetbestanden gevonden:</p>'+j.links.map((x,i)=>'<div class="btnrow"><span>'+escapeHtml(x.name)+' · '+escapeHtml(x.format)+'</span><button class="secondary small" data-page-file="'+i+'">Importeer bestand</button></div>').join('');
+  box.querySelectorAll('[data-page-file]').forEach(btn=>btn.addEventListener('click',()=>{const link=j.links[Number(btn.dataset.pageFile)];importMeasurementResult({...item,url:link.url,direct_file:link.direct_file,archive:link.format==='ZIP',type:link.format});}));
+ }catch(e){box.textContent='Meetlinks zoeken mislukt: '+e.message;}
 }
 async function importMeasurementResult(item){
  if(!item||!item.url)return;

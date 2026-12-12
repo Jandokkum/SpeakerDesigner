@@ -40,3 +40,29 @@ context.state.impedanceMeasurements = {};
 const fallback = impedance({id:'driver', re:6, le:0.4}, 100);
 assert(Math.abs(fallback[0]-6)<1e-9 && Math.abs(fallback[1]-2*Math.PI*100*0.0004)<1e-9, 'impedance() must fall back to Re/Le when ZMA is absent');
 console.log('ZMA complex interpolation and impedance selection checks passed');
+
+const normalizeStart = html.indexOf('function normalizeProjectState(');
+const normalizeEnd = html.indexOf('function saveCurrentState()', normalizeStart);
+assert(normalizeStart >= 0 && normalizeEnd > normalizeStart, 'project state normalizer must exist');
+const normalizeSource = html.slice(normalizeStart, normalizeEnd);
+const normalizeContext = {};
+vm.runInNewContext(normalizeSource + '; this.normalizeProjectState = normalizeProjectState;', normalizeContext);
+const project = {
+  drivers: [{id:'seas-p14',name:'SEAS P14RC'}],
+  box: {type:'sealed'},
+  filter: {type:'passive'},
+  measurements: {'seas-p14':[{f:100,spl:82,phase:0}]},
+  measurementSources: {'seas-p14':{format:'FRD',source_url:'https://example.test/p14.frd',point_count:1}},
+  impedanceMeasurements: {'seas-p14':[{f:100,ohms:8,phase:0}]},
+  impedanceSources: {'seas-p14':{format:'ZMA',source_url:'https://example.test/p14.zma',point_count:1}}
+};
+const normalized = normalizeContext.normalizeProjectState(project);
+const restored = JSON.parse(JSON.stringify(normalized));
+assert.deepStrictEqual(restored.measurements['seas-p14'], project.measurements['seas-p14'], 'FRD data must survive project JSON roundtrip');
+assert.deepStrictEqual(restored.measurementSources['seas-p14'], project.measurementSources['seas-p14'], 'FRD provenance must survive project JSON roundtrip');
+assert.deepStrictEqual(restored.impedanceMeasurements['seas-p14'], project.impedanceMeasurements['seas-p14'], 'ZMA data must survive project JSON roundtrip');
+assert.deepStrictEqual(restored.impedanceSources['seas-p14'], project.impedanceSources['seas-p14'], 'ZMA provenance must survive project JSON roundtrip');
+const legacy = normalizeContext.normalizeProjectState({drivers:[{id:'old'}],box:{},filter:{}});
+assert.deepStrictEqual(JSON.parse(JSON.stringify(legacy.measurementSources)), {}, 'legacy projects must gain empty FRD source metadata');
+assert.deepStrictEqual(JSON.parse(JSON.stringify(legacy.impedanceMeasurements)), {}, 'legacy projects must gain empty ZMA data');
+console.log('FRD/ZMA project persistence checks passed');

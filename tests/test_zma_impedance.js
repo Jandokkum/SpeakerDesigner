@@ -1,0 +1,18 @@
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+const html = fs.readFileSync('index.html', 'utf8');
+const match = html.match(/function impedanceMeasurementAt\\(data,f\\)\\{[\\s\\S]*?\\n\\}/);
+assert(match, 'ZMA interpolation function must exist');
+const context = {};
+vm.runInNewContext(match[0] + '; this.impedanceMeasurementAt = impedanceMeasurementAt;', context);
+const interpolate = context.impedanceMeasurementAt;
+const measured = [{f:100,ohms:10,phase:0},{f:1000,ohms:20,phase:90}];
+const low = interpolate(measured, 100);
+assert(Math.abs(low[0]-10)<1e-9 && Math.abs(low[1])<1e-9, 'first point must be exact');
+const high = interpolate(measured, 1000);
+assert(Math.abs(high[0])<1e-9 && Math.abs(high[1]-20)<1e-9, 'last point must be exact');
+const middle = interpolate(measured, Math.sqrt(100*1000));
+assert(Math.abs(middle[0]-5)<1e-8 && Math.abs(middle[1]-10)<1e-8, 'log-frequency interpolation must interpolate complex Z');
+assert.strictEqual(interpolate([], 500), null, 'empty measurement must return null');
+console.log('ZMA complex interpolation checks passed');

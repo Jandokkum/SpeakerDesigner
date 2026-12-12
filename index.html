@@ -127,8 +127,9 @@ function crossoverPhase(i,f){let ds=state.drivers.filter(d=>d.enabled);let p=0;f
 function calcCombined(f){let ds=state.drivers.filter(d=>d.enabled),sum=[0,0];ds.forEach((d,i)=>{let mag=crossoverMag(i,f),db=driverBaseDb(d,f)+20*Math.log10(Math.max(mag,1e-8)),phase=crossoverPhase(i,f),amp=Math.pow(10,db/20);sum=cadd(sum,[amp*Math.cos(phase),amp*Math.sin(phase)])});return 20*Math.log10(Math.max(1e-8,cabs(sum)))}
 function impedanceMeasurementAt(data,f){
  if(!Array.isArray(data)||!data.length||!(f>0))return null;
- if(f<=data[0].f)return [data[0].ohms*Math.cos(data[0].phase*Math.PI/180),data[0].ohms*Math.sin(data[0].phase*Math.PI/180)];
- const last=data[data.length-1];if(f>=last.f)return [last.ohms*Math.cos(last.phase*Math.PI/180),last.ohms*Math.sin(last.phase*Math.PI/180)];
+ if(f<data[0].f||f>data[data.length-1].f)return null;
+ if(f===data[0].f)return [data[0].ohms*Math.cos(data[0].phase*Math.PI/180),data[0].ohms*Math.sin(data[0].phase*Math.PI/180)];
+ const last=data[data.length-1];if(f===last.f)return [last.ohms*Math.cos(last.phase*Math.PI/180),last.ohms*Math.sin(last.phase*Math.PI/180)];
  let lo=0,hi=data.length-1;
  while(hi-lo>1){const mid=(lo+hi)>>1;if(data[mid].f>f)hi=mid;else lo=mid;}
  const a=data[lo],b=data[hi],t=(Math.log(f)-Math.log(a.f))/(Math.log(b.f)-Math.log(a.f));

@@ -395,6 +395,77 @@ def parse_measurement_text(data, url):
         'skipped_lines': skipped, 'validation': 'strict-v1'
     }
 
+
+def parse_measurement_zip(data):
+    """Validate ZIP members independently; preserve valid FRD/ZMA files and report rejects."""
+    files, rejected_files = [], []
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            candidates = [
+                info for info in archive.infolist()
+                if not info.is_dir() and Path(info.filename).suffix.lower() in ('.frd', '.zma')
+            ]
+            candidates.sort(key=lambda info: (
+                0 if Path(info.filename).suffix.lower() == '.frd' else 1,
+                len(info.filename)
+            ))
+            if not candidates:
+                raise ValueError('ZIP-archief bevat geen FRD- of ZMA-bestand.')
+            if len(candidates) > 20:
+                raise ValueError('ZIP bevat meer dan 20 mogelijke meetbestanden.')
+            if sum(info.file_size for info in candidates) > 25_000_000:
+                raise ValueError('ZIP bevat te veel of te grote meetbestanden.')
+
+            # Duplicate paths are ambiguous when reading by filename; reject each duplicate.
+            name_counts = {}
+            for info in candidates:
+                name_counts[info.filename] = name_counts.get(info.filename, 0) + 1
+
+            for info in candidates:
+                name = info.filename
+                if name_counts[name] > 1:
+                    rejected_files.append({'name': name, 'reason': 'Dubbele bestandsnaam in ZIP; bestand overgeslagen.'})
+                    continue
+                if info.flag_bits & 0x1:
+                    rejected_files.append({'name': name, 'reason': 'Versleuteld ZIP-bestand wordt niet ondersteund.'})
+                    continue
+                if info.file_size > 5_000_000:
+                    rejected_files.append({'name': name, 'reason': 'Meetbestand groter dan 5 MB.'})
+                    continue
+                if info.file_size and info.compress_size == 0:
+                    rejected_files.append({'name': name, 'reason': 'Ongeldige ZIP-compressiegrootte.'})
+                    continue
+                if info.compress_size and info.file_size / info.compress_size > 200:
+                    rejected_files.append({'name': name, 'reason': 'Verdachte compressieverhouding; bestand overgeslagen.'})
+                    continue
+                try:
+                    with archive.open(info, 'r') as member:
+                        payload = member.read(5_000_001)
+                    if len(payload) > 5_000_000:
+                        raise ValueError('Meetbestand groter dan 5 MB.')
+                    parsed = parse_measurement_text(payload, name)
+                    files.append({
+                        'name': name, 'format': parsed['format_hint'],
+                        'point_count': parsed['point_count'], 'bytes': len(payload),
+                        'frequency_min': min(row['values'][0] for row in parsed['rows']),
+                        'frequency_max': max(row['values'][0] for row in parsed['rows']),
+                        'rows': parsed['rows'], 'raw_text': parsed['raw_text']
+                    })
+                except (ValueError, RuntimeError, NotImplementedError, zipfile.BadZipFile) as exc:
+                    rejected_files.append({'name': name, 'reason': str(exc)[:240]})
+    except zipfile.BadZipFile as exc:
+        raise ValueError('De link lijkt een ZIP-archief, maar het bestand is beschadigd of ongeldig.') from exc
+
+    return {
+        'files': files,
+        'rejected_files': rejected_files,
+        'archive_summary': {
+            'candidate_count': len(candidates),
+            'imported_count': len(files),
+            'rejected_count': len(rejected_files)
+        }
+    }
+
 def html_text(data):
     raw=data.decode('utf-8','replace'); raw=re.sub(r'(?is)<script.*?</script>|<style.*?</style>', ' ', raw); raw=re.sub(r'(?is)<[^>]+>', ' ', raw)
     return html.unescape(re.sub(r'\s+',' ',raw))[:120000]
@@ -483,54 +554,24 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 is_zip=data.startswith(b'PK\\x03\\x04') or 'zip' in ct or urllib.parse.urlparse(url).path.lower().endswith('.zip')
                 if is_zip:
                     try:
-                        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                            candidates=[n for n in archive.namelist() if not n.endswith('/') and Path(n).suffix.lower() in ('.frd','.zma')]
-                            candidates.sort(key=lambda n:(0 if Path(n).suffix.lower()=='.frd' else 1,len(n)))
-                            if not candidates: return self._json({'error':'ZIP-archief bevat geen FRD- of ZMA-bestand.'},422)
-                            if len(candidates)>20 or sum(archive.getinfo(n).file_size for n in candidates)>25_000_000:
-                                return self._json({'error':'ZIP bevat te veel of te grote meetbestanden.'},413)
-                            rejected_files=[]
-                            total_uncompressed=sum(archive.getinfo(n).file_size for n in candidates)
-                            if total_uncompressed>50_000_000:
-                                return self._json({'error':'ZIP bevat meer dan 50 MB uitgepakte meetdata.'},413)
-                            for name in candidates:
-                                info=archive.getinfo(name)
-                                if info.flag_bits & 0x1:
-                                    rejected_files.append({'name':name,'reason':'Versleuteld ZIP-bestand wordt niet ondersteund.'})
-                                    continue
-                                if info.file_size>5_000_000:
-                                    rejected_files.append({'name':name,'reason':'Meetbestand groter dan 5 MB.'})
-                                    continue
-                                if info.file_size and info.compress_size == 0:
-                                    rejected_files.append({'name':name,'reason':'Ongeldige ZIP-compressiegrootte.'})
-                                    continue
-                                if info.compress_size and info.file_size / info.compress_size > 200:
-                                    rejected_files.append({'name':name,'reason':'Verdachte compressieverhouding; bestand overgeslagen.'})
-                                    continue
-                                try:
-                                    payload=archive.read(name)
-                                    parsed=parse_measurement_text(payload,name)
-                                    files.append({'name':name,'format':parsed['format_hint'],
-                                        'point_count':parsed['point_count'],'bytes':len(payload),
-                                        'frequency_min':min(x['values'][0] for x in parsed['rows']),
-                                        'frequency_max':max(x['values'][0] for x in parsed['rows']),
-                                        'rows':parsed['rows'],'raw_text':parsed['raw_text']})
-                                except (ValueError, RuntimeError, zipfile.BadZipFile) as exc:
-                                    rejected_files.append({'name':name,'reason':str(exc)[:240]})
-                    except zipfile.BadZipFile:
-                        return self._json({'error':'De link lijkt een ZIP-archief, maar het bestand is beschadigd of ongeldig.'},422)
-                    if not files:
-                        return self._json({'error':'Geen bruikbare FRD/ZMA-meetbestanden in het ZIP-archief.',
-                            'rejected_files':rejected_files,
-                            'archive_summary':{'candidate_count':len(candidates),'imported_count':0,
-                                               'rejected_count':len(rejected_files)}},422)
-                    first=files[0]
-                    return self._json({'format_hint':first['format'],'point_count':first['point_count'],
+                        archive_result = parse_measurement_zip(data)
+                    except ValueError as exc:
+                        return self._json({'error':str(exc)},422)
+                    if not archive_result['files']:
+                        return self._json({
+                            'error':'Geen bruikbare FRD/ZMA-meetbestanden in het ZIP-archief.',
+                            'rejected_files':archive_result['rejected_files'],
+                            'archive_summary':archive_result['archive_summary']
+                        },422)
+                    files = archive_result['files']
+                    first = files[0]
+                    return self._json({
+                        'format_hint':first['format'],'point_count':first['point_count'],
                         'rows':first['rows'],'raw_text':first['raw_text'],'bytes':first['bytes'],
-                        'content_type':ct,'source_url':source_url,'archive_member':first['name'],'files':files,
-                        'rejected_files':rejected_files,
-                        'archive_summary':{'candidate_count':len(candidates),'imported_count':len(files),
-                                           'rejected_count':len(rejected_files)}})
+                        'content_type':ct,'source_url':source_url,'archive_member':first['name'],
+                        'files':files,'rejected_files':archive_result['rejected_files'],
+                        'archive_summary':archive_result['archive_summary']
+                    })
                 try:
                     result=parse_measurement_text(data,url)
                 except ValueError as exc:

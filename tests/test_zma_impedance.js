@@ -32,6 +32,8 @@ assert(Math.abs(high[0])<1e-9 && Math.abs(high[1]-20)<1e-9, 'last point must be 
 const middle = interpolate(measured, Math.sqrt(100*1000));
 assert(Math.abs(middle[0]-5)<1e-8 && Math.abs(middle[1]-10)<1e-8, 'log-frequency interpolation must interpolate complex Z');
 assert.strictEqual(interpolate([], 500), null, 'empty measurement must return null');
+assert.strictEqual(interpolate(measured, 50), null, 'below-range frequency must not be extrapolated');
+assert.strictEqual(interpolate(measured, 2000), null, 'above-range frequency must not be extrapolated');
 const fromZma = impedance({id:'driver', re:6, le:0.4}, 100);
 assert(Math.abs(fromZma[0]-10)<1e-9 && Math.abs(fromZma[1])<1e-9, 'impedance() must prefer measured ZMA over Re/Le estimate');
 context.state.impedanceMeasurements = {};

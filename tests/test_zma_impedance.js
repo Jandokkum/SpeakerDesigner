@@ -66,3 +66,36 @@ const legacy = normalizeContext.normalizeProjectState({drivers:[{id:'old'}],box:
 assert.deepStrictEqual(JSON.parse(JSON.stringify(legacy.measurementSources)), {}, 'legacy projects must gain empty FRD source metadata');
 assert.deepStrictEqual(JSON.parse(JSON.stringify(legacy.impedanceMeasurements)), {}, 'legacy projects must gain empty ZMA data');
 console.log('FRD/ZMA project persistence checks passed');
+
+const projectFnsStart = html.indexOf('function saveProject()');
+const projectFnsEnd = html.indexOf('function importCSV()', projectFnsStart);
+assert(projectFnsStart >= 0 && projectFnsEnd > projectFnsStart, 'project save/load functions must exist');
+const projectFns = html.slice(projectFnsStart, projectFnsEnd);
+const store = {};
+const fakeWindow = {};
+const storageContext = {
+  state: project,
+  activeDriver: 0,
+  localStorage: {
+    getItem: key => Object.prototype.hasOwnProperty.call(store,key) ? store[key] : null,
+    setItem: (key,value) => { store[key] = String(value); }
+  },
+  window: fakeWindow,
+  prompt: () => 'FRD-ZMA integration test',
+  alert: () => {},
+  readFixed: () => {},
+  renderProjects: () => {},
+  renderAll: () => {},
+  normalizeProjectState: normalizeContext.normalizeProjectState
+};
+vm.runInNewContext(projectFns + '; this.saveProject=saveProject; this.loadProject=loadProject;', storageContext);
+storageContext.saveProject();
+const savedProjects = JSON.parse(store.speakerDesignerProjects);
+assert.strictEqual(savedProjects.length,1,'one project must be saved');
+storageContext.state = {drivers:[],box:{},filter:{}};
+storageContext.loadProject(0);
+assert.strictEqual(storageContext.state.measurements['seas-p14'][0].spl,82,'FRD must survive save and reopen');
+assert.strictEqual(storageContext.state.impedanceMeasurements['seas-p14'][0].ohms,8,'ZMA must survive save and reopen');
+assert.strictEqual(storageContext.state.measurementSources['seas-p14'].format,'FRD','FRD provenance must survive save and reopen');
+assert.strictEqual(storageContext.state.impedanceSources['seas-p14'].format,'ZMA','ZMA provenance must survive save and reopen');
+console.log('FRD/ZMA save-project and reopen integration checks passed');

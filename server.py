@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""SpeakerDesigner 2.7.0 Online backend (stdlib, deployable)."""
+"""SpeakerDesigner 2.7.1 Online backend (stdlib, deployable)."""
 import http.server, socketserver, urllib.parse, urllib.request, urllib.error, json, re, os, socket, ipaddress, html, xml.etree.ElementTree as ET, zipfile, io
 from html.parser import HTMLParser
 from pathlib import Path
 BASE=Path(__file__).resolve().parent
 PORT=int(os.environ.get('PORT','8080'))
-USER_AGENT='Mozilla/5.0 (compatible; SpeakerDesigner/2.7.0)'
+USER_AGENT='Mozilla/5.0 (compatible; SpeakerDesigner/2.7.1)'
 MAX_BYTES=12_000_000
 
 class DDGParser(HTMLParser):
@@ -345,7 +345,7 @@ def parse_measurement_text(data, url):
         if not line or line.startswith(('#', '*', ';', '//', '!')):
             skipped += 1
             continue
-        # FRD/ZMA convention: dot decimal; fields separated by whitespace, tab or semicolon.
+        # FRD/ZMA convention: dot decimal; fields separated by whitespace, comma or semicolon (dot decimal).
         fields = re.split(r'[\s,;]+', line)
         if len(fields) < 2:
             skipped += 1
@@ -444,7 +444,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         b=json.dumps(obj,ensure_ascii=False).encode(); self.send_response(status); self.send_header('Content-Type','application/json; charset=utf-8'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.end_headers(); self.wfile.write(b)
     def do_GET(self):
         p=urllib.parse.urlparse(self.path)
-        if p.path=='/api/health': return self._json({'ok':True,'service':'SpeakerDesigner Online API','version':'2.7.0-online'})
+        if p.path=='/api/health': return self._json({'ok':True,'service':'SpeakerDesigner Online API','version':'2.7.1-online'})
         if p.path=='/api/search':
             q=urllib.parse.parse_qs(p.query).get('q',[''])[0].strip()
             if not q: return self._json({'error':'Vul merk en model in.'},400)
@@ -526,4 +526,4 @@ class Server(socketserver.ThreadingMixIn,http.server.HTTPServer):
     daemon_threads=True; allow_reuse_address=True
 if __name__=='__main__':
     with Server(('0.0.0.0',PORT),Handler) as server:
-        print(f'SpeakerDesigner Online 2.7.0 listening on 0.0.0.0:{PORT}',flush=True); server.serve_forever()
+        print(f'SpeakerDesigner Online 2.7.1 listening on 0.0.0.0:{PORT}',flush=True); server.serve_forever()

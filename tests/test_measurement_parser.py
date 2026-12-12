@@ -2,7 +2,7 @@ import unittest
 import io
 import zipfile
 
-from server import parse_measurement_text, parse_measurement_zip
+from server import parse_measurement_text, parse_measurement_zip, _model_token_matches, _clean_search_result
 
 
 class MeasurementParserTests(unittest.TestCase):
@@ -86,6 +86,40 @@ class MeasurementZipTests(unittest.TestCase):
         result = parse_measurement_zip(data)
         self.assertEqual(result["archive_summary"]["imported_count"], 0)
         self.assertEqual(result["archive_summary"]["rejected_count"], 2)
+
+
+class MeasurementSearchMatchTests(unittest.TestCase):
+    def test_exact_model_token_matches(self):
+        self.assertTrue(_model_token_matches("SEAS P14RC H395-08 measurements", "p14rc"))
+        self.assertTrue(_model_token_matches("SEAS P14 RC H395", "p14rc"))
+        self.assertTrue(_model_token_matches("A26-RE4 response data", "a26re4"))
+
+    def test_model_token_does_not_match_as_substring(self):
+        self.assertFalse(_model_token_matches("P14RC2 loudspeaker", "p14rc"))
+        self.assertFalse(_model_token_matches("A26RE40 datasheet", "a26re4"))
+
+    def test_search_result_is_unverified_without_exact_model_match(self):
+        results = []
+        _clean_search_result(
+            "P14RC2 measurement FRD",
+            "https://example.org/P14RC2.frd",
+            "Frequency response data",
+            set(), results, ["p14rc"]
+        )
+        self.assertEqual(len(results), 1)
+        self.assertFalse(results[0]["model_match"])
+        self.assertEqual(results[0]["confidence"], "unverified_candidate")
+
+    def test_spaced_model_identifier_is_confirmed(self):
+        results = []
+        _clean_search_result(
+            "SEAS P14 RC measured response",
+            "https://example.org/seas-measurements",
+            "Frequency response",
+            set(), results, ["p14rc"]
+        )
+        self.assertTrue(results[0]["model_match"])
+        self.assertEqual(results[0]["matched_model_tokens"], ["p14rc"])
 
 if __name__ == "__main__":
     unittest.main()

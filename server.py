@@ -331,29 +331,62 @@ def measurement_search(query):
 
 
 def parse_measurement_text(data, url):
-    """Parse numeric measurement rows without silently converting or resampling them."""
+    """Strictly validate FRD/ZMA text; preserve source rows and never guess a format."""
     text = data.decode('utf-8-sig', 'replace')
+    ext = Path(urllib.parse.urlparse(url).path).suffix.lower()
+    hint = 'FRD' if ext == '.frd' else ('ZMA' if ext == '.zma' else '')
+    if not hint:
+        raise ValueError('Bestandsextensie is niet .frd of .zma; formaat wordt niet geraden.')
     rows = []
-    for line_no, line in enumerate(text.splitlines(), 1):
-        line = line.strip()
+    skipped = 0
+    previous_frequency = 0.0
+    for line_no, original in enumerate(text.splitlines(), 1):
+        line = original.strip()
         if not line or line.startswith(('#', '*', ';', '//', '!')):
+            skipped += 1
             continue
-        # Accept whitespace, comma, semicolon or tab separated numeric columns.
-        vals = re.findall(r'[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?', line)
-        if len(vals) < 2:
+        # FRD/ZMA convention: dot decimal; fields separated by whitespace, tab or semicolon.
+        fields = re.split(r'[\\s;]+', line)
+        if len(fields) < 2:
+            skipped += 1
             continue
         try:
-            nums = [float(v) for v in vals[:8]]
+            nums = [float(value) for value in fields]
         except ValueError:
+            # Header/comment lines are allowed, but a partly numeric row is not.
+            if re.match(r'^[+\\-]?(?:\\d|\\.)', line):
+                raise ValueError(f'Ongeldige numerieke rij op regel {line_no}.')
+            skipped += 1
             continue
-        if nums[0] <= 0 or not all(abs(v) < 1e12 for v in nums):
-            continue
+        if len(nums) not in ((2, 3) if hint == 'FRD' else (3,)):
+            raise ValueError(f'{hint}: verwachtte {"2 of 3" if hint == "FRD" else "3"} kolommen op regel {line_no}; gevonden {len(nums)}.')
+        if not all(__import__('math').isfinite(v) for v in nums):
+            raise ValueError(f'Niet-eindige waarde op regel {line_no}.')
+        frequency = nums[0]
+        if frequency <= previous_frequency:
+            raise ValueError(f'Frequenties moeten strikt oplopen; fout op regel {line_no} ({frequency:g} Hz).')
+        if frequency > 1_000_000:
+            raise ValueError(f'Onwaarschijnlijke frequentie op regel {line_no}.')
+        if hint == 'FRD':
+            if not -100.0 <= nums[1] <= 200.0:
+                raise ValueError(f'FRD-niveau buiten plausibel bereik op regel {line_no}.')
+            if len(nums) == 3 and not -720.0 <= nums[2] <= 720.0:
+                raise ValueError(f'FRD-fase buiten plausibel bereik op regel {line_no}.')
+        else:
+            if nums[1] <= 0:
+                raise ValueError(f'ZMA-impedantie moet positief zijn op regel {line_no}.')
+            if nums[1] > 1_000_000 or not -720.0 <= nums[2] <= 720.0:
+                raise ValueError(f'ZMA-waarde buiten plausibel bereik op regel {line_no}.')
         rows.append({'line': line_no, 'values': nums})
-    ext = Path(urllib.parse.urlparse(url).path).suffix.lower()
-    hint = 'FRD' if ext == '.frd' else ('ZMA' if ext == '.zma' else 'Onbekend')
+        previous_frequency = frequency
+        if len(rows) > 20000:
+            raise ValueError('Meetbestand bevat meer dan 20.000 meetpunten.')
+    if len(rows) < 5:
+        raise ValueError(f'{hint}: minimaal 5 geldige meetpunten vereist; gevonden {len(rows)}.')
     return {
-        'format_hint': hint, 'point_count': len(rows), 'rows': rows[:20000],
-        'raw_text': text[:500000], 'truncated': len(text) > 500000
+        'format_hint': hint, 'point_count': len(rows), 'rows': rows,
+        'raw_text': text[:500000], 'truncated': len(text) > 500000,
+        'skipped_lines': skipped, 'validation': 'strict-v1'
     }
 
 def html_text(data):

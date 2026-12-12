@@ -490,10 +490,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                             if len(candidates)>20 or sum(archive.getinfo(n).file_size for n in candidates)>25_000_000:
                                 return self._json({'error':'ZIP bevat te veel of te grote meetbestanden.'},413)
                             rejected_files=[]
-                            total_uncompressed=0
+                            total_uncompressed=sum(archive.getinfo(n).file_size for n in candidates)
+                            if total_uncompressed>50_000_000:
+                                return self._json({'error':'ZIP bevat meer dan 50 MB uitgepakte meetdata.'},413)
                             for name in candidates:
                                 info=archive.getinfo(name)
-                                total_uncompressed += info.file_size
                                 if info.flag_bits & 0x1:
                                     rejected_files.append({'name':name,'reason':'Versleuteld ZIP-bestand wordt niet ondersteund.'})
                                     continue
@@ -516,11 +517,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                                         'rows':parsed['rows'],'raw_text':parsed['raw_text']})
                                 except (ValueError, RuntimeError, zipfile.BadZipFile) as exc:
                                     rejected_files.append({'name':name,'reason':str(exc)[:240]})
-                            if total_uncompressed>50_000_000:
-                                return self._json({'error':'ZIP bevat meer dan 50 MB uitgepakte meetdata.'},413)
                     except zipfile.BadZipFile:
                         return self._json({'error':'De link lijkt een ZIP-archief, maar het bestand is beschadigd of ongeldig.'},422)
-                    if not files: return self._json({'error':'Geen bruikbare FRD/ZMA-meetregels gevonden in het ZIP-archief.'},422)
+                    if not files:
+                        return self._json({'error':'Geen bruikbare FRD/ZMA-meetbestanden in het ZIP-archief.',
+                            'rejected_files':rejected_files,
+                            'archive_summary':{'candidate_count':len(candidates),'imported_count':0,
+                                               'rejected_count':len(rejected_files)}},422)
                     first=files[0]
                     return self._json({'format_hint':first['format'],'point_count':first['point_count'],
                         'rows':first['rows'],'raw_text':first['raw_text'],'bytes':first['bytes'],

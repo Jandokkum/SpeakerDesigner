@@ -14,6 +14,31 @@
 <div id="measurementSearchResults" style="margin-top:10px"></div>
 <div id="measurementImportStatus" class="info" style="margin-top:8px"></div>
 </div>
+<div class="card" style="margin-top:14px;background:#10212b;border:1px solid #3b6c87">
+<h3>REW-metingen importeren</h3>
+<p class="info">Importeer rechtstreeks een REW-export als TXT, FRD of ZMA. REW-exportregels met commentaar worden herkend; oorspronkelijke meetfrequenties en meetpunten blijven behouden.</p>
+<div class="fieldgrid two"><div><label>Doeldriver</label><select id="rewTarget"></select></div><div><label>Meetbestand uit REW</label><input id="rewFile" type="file" accept=".txt,.frd,.zma,.dat,text/plain"></div></div>
+<div class="fieldgrid two" style="margin-top:8px"><div><label>Gegevenstype</label><select id="rewKind"><option value="spl">Frequentierespons (SPL / FRD)</option><option value="impedance">Impedantie (ZMA)</option></select></div><div style="display:flex;align-items:end"><button class="action small" onclick="importRewMeasurement()">Importeer REW-meting</button></div></div>
+<div id="rewStatus" class="info" style="margin-top:8px"></div>
+<p class="footnote">REW: File → Export → Export measurement as text. Voor SPL bevat de export frequentie, niveau en eventueel fase. Voor impedantie exporteer je de impedantiemeting. Gebruik voor luidsprekerontwerp een gekalibreerde microfoon en een meting met zo weinig mogelijk kamerreflecties.</p>
+</div>
+<div class="card" style="margin-top:14px;background:#151e29">
+<h3>Fabrieksgrafiek digitaliseren</h3>
+<p class="info">Open een afbeelding of screenshot van een datasheetgrafiek. Kalibreer de assen met de waarden van het grafiekraam en klik daarna meetpunten op de curve. De frequentie-as wordt logaritmisch verwerkt.</p>
+<div class="fieldgrid two"><div><label>Grafiekafbeelding (PNG/JPG)</label><input id="traceImage" type="file" accept="image/*"></div><div><label>Curve</label><select id="traceKind"><option value="spl">SPL (dB)</option><option value="impedance">Impedantie (Ω)</option></select></div></div>
+<div class="fieldgrid" style="margin-top:8px">
+<div><label>Linker frequentie (Hz)</label><input id="traceFmin" type="number" value="20"></div>
+<div><label>Rechter frequentie (Hz)</label><input id="traceFmax" type="number" value="20000"></div>
+<div><label>Onderste Y-waarde</label><input id="traceYmin" type="number" value="50"></div>
+<div><label>Bovenste Y-waarde</label><input id="traceYmax" type="number" value="100"></div>
+<div><label>Driver</label><select id="traceTarget"></select></div>
+<div><label>Grafiekraam</label><span class="info">Klik eerst op Kalibreer, daarna op de vier hoeken van het plotgebied: linksboven, rechtsboven, linksonder, rechtsonder.</span></div>
+</div>
+<div class="btnrow"><button class="secondary small" onclick="traceSetMode('calibrate')">Kalibreer assen</button><button class="secondary small" onclick="traceSetMode('points')">Meetpunten plaatsen</button><button class="secondary small" onclick="traceUndo()">Laatste punt terug</button><button class="secondary small" onclick="traceClear()">Wis punten</button><button class="action small" onclick="traceApply()">Gebruik curve in project</button><button class="secondary small" onclick="traceExport()">Download FRD/ZMA</button></div>
+<div class="chartbox" style="height:440px;margin-top:10px"><canvas id="traceCanvas"></canvas></div>
+<div id="traceStatus" class="info" style="margin-top:8px">Selecteer eerst een afbeelding. Kalibreer de vier hoeken van het grafiekgebied.</div>
+<p class="footnote">De gedigitaliseerde curve is geen originele meting. Bij impedantie wordt zonder fasecurve voorlopig 0° aangenomen; dit wordt expliciet als ontbrekende fase gemarkeerd. Lees de schaal nauwkeurig af en gebruik voldoende punten.</p>
+</div>
 <div class="card" style="margin-top:12px;background:#151e29"><h3>PDF-datasheet rechtstreeks importeren</h3><p class="info">Selecteer een PDF op je Mac. De app probeert tekst uit de PDF te halen, offline. Gescande PDF’s (afbeeldingen) vereisen OCR.</p><div class="fieldgrid two"><div><label>PDF-bestand</label><input type="file" id="driverPdf" accept="application/pdf,.pdf"></div><div style="display:flex;align-items:end"><button class="action small" onclick="importDriverPdf()">Importeer PDF & lees tekst</button></div></div><div id="pdfImportStatus" class="info" style="margin-top:8px"></div></div><label style="margin-top:10px">Datasheettekst (uit PDF gehaald of zelf geplakt)</label><textarea id="driverPaste" rows="6" placeholder="PDF-tekst verschijnt hier, of plak zelf datasheet-tekst. Voorbeeld: Fs 40 Hz, Qts 0.28, Vas 18.9 L, Re 6.1 ohm, Sd 85 cm2, Xmax 5 mm, sensitivity 86 dB..."></textarea><div class="btnrow"><button class="action small" onclick="parsePastedDriver()">Herken parameters</button><button class="secondary small" onclick="clearDriverPaste()">Leeg</button></div><div id="driverParsePreview" class="info" style="margin-top:10px"></div></div><div id="driverLibraryList" style="margin-top:12px"></div><p class="footnote">Automatisch online zoeken en PDF/HTML-ophalen werkt via de online server. Controleer herkende waarden altijd tegen de originele bron. Deze functie vereist een internetverbinding.</p></div></div></section>
 <section class="page" id="box"><div class="grid"><div class="card half"><h2>Kastmodel</h2><div class="fieldgrid two"><div><label>Kasttype</label><select id="boxType"><option value="br">Basreflex</option><option value="sealed">Gesloten</option></select></div><div><label>Netto volume (liter)</label><input type="number" id="vb" step="0.1"></div><div><label>Afstemming Fb (Hz)</label><input type="number" id="fb" step="0.1"></div><div><label>Poort diameter (mm)</label><input type="number" id="portD" step="1"></div><div><label>Poort aantal</label><input type="number" id="portN" min="1" max="4" step="1"></div><div><label>Poort correctie (end factor)</label><input type="number" id="endFactor" step="0.05"></div></div><p class="info">Poortlengte met Helmholtz-formule en opgegeven eindcorrectie. Netto volume is na driver/port/brace-verdringing.</p></div><div class="card half"><h2>Kastresultaten</h2><div class="metrics" id="boxMetrics"></div><p id="boxWarnings"></p></div><div class="card"><h2>Basreflex afstemming & response</h2><div class="chartbox"><canvas id="bassChart"></canvas></div><p class="footnote">Model: standaard 4e-orde bass-reflex alignment transfer approximation; parameters zijn idealized T/S, losses en room gain niet meegenomen.</p></div></div></section>
 <section class="page" id="crossover"><div class="grid"><div class="card"><h2>Filter / crossover</h2><div class="fieldgrid"><div><label>Filtertopologie</label><select id="filterType"><option value="butter">Butterworth</option><option value="lr">Linkwitz-Riley</option><option value="bessel">Bessel (benadering)</option></select></div><div><label>Elektrische orde</label><select id="order"><option value="1">1e orde · 6 dB/oct</option><option value="2">2e orde · 12 dB/oct</option><option value="3">3e orde · 18 dB/oct</option><option value="4">4e orde · 24 dB/oct</option></select></div><div><label>Wegconfiguratie</label><select id="wayMode"><option value="2">2-weg</option><option value="25">2,5-weg (3 drivers)</option><option value="3">3-weg</option><option value="4">4-weg</option></select></div></div><p class="info">Dit is een transfer-function crossover-sandbox. Het berekent idealized elektrisch filtergedrag, met driver Re/Le als belasting; componentwaarden zijn prototypes voor een equivalente filtersectie, niet een arbitrary-component netwerk solver.</p></div><div class="card"><h2>Crossovers per overgang</h2><div id="crossEditor"></div></div><div class="card"><h2>Filter-componenten (indicatief)</h2><div id="componentTable"></div></div><div class="card"><h2>Handmatige filtercomponenten</h2><p class="info">Voeg zelf componenten toe en pas type, waarde, aansluiting en driver aan. Deze lijst is handmatig; de indicatieve berekening hierboven blijft apart.</p><div class="btnrow"><button class="action small" onclick="addManualComponent('capacitor')">+ Condensator</button><button class="action small" onclick="addManualComponent('resistor')">+ Weerstand</button><button class="action small" onclick="addManualComponent('inductor')">+ Spoel</button></div><div id="manualComponents" style="margin-top:12px"></div></div><div id="manualDiagram" class="card" style="margin-top:12px"><h3>Schema handmatige componenten</h3><p class="info">Schematische weergave per driver. Serie- en parallelkeuzes worden als indicatie weergegeven.</p><div id="manualDiagramCanvas"></div></div></div></section>
@@ -232,4 +257,94 @@ async function importMeasurementResult(item){
   $('measurementImportStatus').textContent=(frd?'FRD opgeslagen als SPL-curve ('+frd.point_count+' punten). ':'')+(zma?'ZMA opgeslagen en gebruikt in de impedantieberekening ('+zma.point_count+' punten). ':'')+'Brongegevens zijn bij het project bewaard.'+rejected;
  }catch(e){$('measurementImportStatus').textContent='Import afgekeurd: '+e.message;}
 }
+
+/* REW text import and datasheet graph digitizer */
+let traceImageObject=null,traceMode='calibrate',traceCorners=[],tracePoints=[];
+function refreshMeasurementToolTargets(){
+ const opts=state.drivers.map((d,i)=>'<option value="'+i+'">'+escapeHtml(d.name)+'</option>').join('');
+ ['rewTarget','traceTarget'].forEach(id=>{const el=$(id);if(el){const old=el.value;el.innerHTML=opts;if(old!==''&&state.drivers[Number(old)])el.value=old;}});
+}
+function parseRewRows(raw,kind){
+ const rows=[];let previous=0;
+ raw.split(/\r?\n/).forEach((line,n)=>{
+  const t=line.trim();if(!t||!/^[-+]?(?:\d|\.\d)/.test(t))return;
+  const vals=t.split(/[\s,;\t]+/).map(Number);
+  if(vals.length<2||!Number.isFinite(vals[0])||!Number.isFinite(vals[1]))throw new Error('Ongeldige numerieke rij op regel '+(n+1));
+  if(vals[0]<=previous)throw new Error('Frequenties lopen niet strikt op bij regel '+(n+1));
+  if(kind==='spl'){
+   if(vals[1]<-100||vals[1]>200)throw new Error('SPL-waarde buiten plausibel bereik bij regel '+(n+1));
+   rows.push({f:vals[0],spl:vals[1],phase:Number.isFinite(vals[2])?vals[2]:null});
+  }else{
+   if(vals[1]<=0)throw new Error('Impedantie moet positief zijn bij regel '+(n+1));
+   rows.push({f:vals[0],ohms:vals[1],phase:Number.isFinite(vals[2])?vals[2]:null});
+  }
+  previous=vals[0];
+ });
+ if(rows.length<5)throw new Error('Minimaal 5 meetpunten vereist; gevonden '+rows.length);
+ return rows;
+}
+async function importRewMeasurement(){
+ const file=$('rewFile').files[0];if(!file){$('rewStatus').textContent='Kies eerst een REW-meetbestand.';return;}
+ const kind=$('rewKind').value,idx=Number($('rewTarget').value),driver=state.drivers[idx];if(!driver)return;
+ try{
+  const rows=parseRewRows(await file.text(),kind);
+  if(kind==='spl'){
+   state.measurements[driver.id]=rows;
+   state.measurementSources=state.measurementSources||{};
+   state.measurementSources[driver.id]={format:'REW text export',source_file:file.name,point_count:rows.length,phase_present:rows.some(x=>x.phase!==null),source_type:'user_measurement'};
+  }else{
+   state.impedanceMeasurements=state.impedanceMeasurements||{};
+   state.impedanceSources=state.impedanceSources||{};
+   state.impedanceMeasurements[driver.id]=rows.map(x=>({f:x.f,ohms:x.ohms,phase:x.phase===null?0:x.phase}));
+   state.impedanceSources[driver.id]={format:'REW impedance text export',source_file:file.name,point_count:rows.length,phase_present:rows.some(x=>x.phase!==null),phase_assumed_zero:rows.every(x=>x.phase===null),source_type:'user_measurement'};
+  }
+  $('rewStatus').textContent=rows.length+' oorspronkelijke meetpunten geïmporteerd voor '+driver.name+'. Project wordt automatisch opgeslagen.';
+  renderAll();
+ }catch(e){$('rewStatus').textContent='Import mislukt: '+e.message;}
+}
+function traceSetMode(mode){traceMode=mode;$('traceStatus').textContent=mode==='calibrate'?'Klik achtereenvolgens linksboven, rechtsboven, linksonder en rechtsonder op de binnenrand van het grafiekgebied.':'Klik meetpunten op de gekozen curve. Gebruik voldoende punten over het hele frequentiebereik.';}
+function traceClear(){traceCorners=[];tracePoints=[];traceDraw();traceSetMode('calibrate');}
+function traceUndo(){if(traceMode==='calibrate')traceCorners.pop();else tracePoints.pop();traceDraw();}
+$('traceImage').addEventListener('change',e=>{
+ const file=e.target.files[0];if(!file)return;const url=URL.createObjectURL(file),img=new Image();
+ img.onload=()=>{traceImageObject=img;traceCorners=[];tracePoints=[];traceDraw();$('traceStatus').textContent='Afbeelding geladen. Klik op Kalibreer assen en markeer de vier hoeken van het plotgebied.';URL.revokeObjectURL(url);};img.onerror=()=>{$('traceStatus').textContent='Afbeelding kon niet worden geopend.'};img.src=url;
+});
+function traceDraw(){
+ const c=$('traceCanvas');if(!c)return;const r=c.getBoundingClientRect(),dpr=window.devicePixelRatio||1,w=Math.max(1,Math.round(r.width*dpr)),h=Math.max(1,Math.round(r.height*dpr));if(c.width!==w||c.height!==h){c.width=w;c.height=h;}
+ const ctx=c.getContext('2d');ctx.clearRect(0,0,w,h);ctx.fillStyle='#121923';ctx.fillRect(0,0,w,h);
+ if(!traceImageObject){ctx.fillStyle='#9eacbc';ctx.fillText('Selecteer een grafiekafbeelding',20,30);return;}
+ const scale=Math.min(w/traceImageObject.width,h/traceImageObject.height),iw=traceImageObject.width*scale,ih=traceImageObject.height*scale,ox=(w-iw)/2,oy=(h-ih)/2;
+ ctx.drawImage(traceImageObject,ox,oy,iw,ih);c.dataset.ox=ox;c.dataset.oy=oy;c.dataset.scale=scale;
+ ctx.lineWidth=2*dpr;ctx.strokeStyle='#69c5ff';ctx.fillStyle='#69c5ff';
+ traceCorners.forEach((p,i)=>{ctx.beginPath();ctx.arc(p.x*w,p.y*h,5*dpr,0,Math.PI*2);ctx.fill();ctx.fillText(String(i+1),p.x*w+8*dpr,p.y*h-8*dpr);});
+ ctx.strokeStyle='#ffc56d';ctx.fillStyle='#ffc56d';tracePoints.forEach(p=>{ctx.beginPath();ctx.arc(p.x*w,p.y*h,3.5*dpr,0,Math.PI*2);ctx.fill();});
+ if(tracePoints.length>1){ctx.beginPath();tracePoints.forEach((p,i)=>i?ctx.lineTo(p.x*w,p.y*h):ctx.moveTo(p.x*w,p.y*h));ctx.stroke();}
+}
+$('traceCanvas').addEventListener('click',e=>{
+ if(!traceImageObject)return;const c=$('traceCanvas'),r=c.getBoundingClientRect(),x=(e.clientX-r.left)/r.width,y=(e.clientY-r.top)/r.height;
+ if(traceMode==='calibrate'){if(traceCorners.length<4)traceCorners.push({x,y});if(traceCorners.length===4){traceMode='points';$('traceStatus').textContent='Assen gekalibreerd. Klik nu op de meetcurve om punten te plaatsen.';}else $('traceStatus').textContent='Kalibratiepunt '+traceCorners.length+' van 4 geplaatst.';}
+ else tracePoints.push({x,y});
+ traceDraw();
+});
+window.addEventListener('resize',()=>{if(traceImageObject)traceDraw();});
+function traceConvert(){
+ if(traceCorners.length!==4)throw new Error('Kalibreer eerst de vier hoeken van het grafiekgebied.');
+ if(tracePoints.length<5)throw new Error('Plaats minimaal 5 punten op de curve.');
+ const [tl,tr,bl,br]=traceCorners,fx0=Number($('traceFmin').value),fx1=Number($('traceFmax').value),y0=Number($('traceYmin').value),y1=Number($('traceYmax').value);
+ if(!(fx0>0&&fx1>fx0&&y1>y0))throw new Error('Controleer de minimum- en maximumwaarden van de assen.');
+ const left=(tl.x+bl.x)/2,right=(tr.x+br.x)/2,top=(tl.y+tr.y)/2,bottom=(bl.y+br.y)/2;
+ return tracePoints.map(p=>{const tx=(p.x-left)/(right-left),ty=(bottom-p.y)/(bottom-top),f=fx0*Math.pow(fx1/fx0,tx),v=y0+ty*(y1-y0);return {f,...($('traceKind').value==='spl'?{spl:v,phase:null}:{ohms:v,phase:0})};}).filter(p=>p.f>=fx0&&p.f<=fx1).sort((a,b)=>a.f-b.f).filter((p,i,a)=>i===0||p.f>a[i-1].f);
+}
+function traceApply(){
+ try{const rows=traceConvert(),idx=Number($('traceTarget').value),d=state.drivers[idx];if(!d)throw new Error('Selecteer een driver.');
+ if($('traceKind').value==='spl'){state.measurements[d.id]=rows;state.measurementSources=state.measurementSources||{};state.measurementSources[d.id]={format:'Graph digitized',source_type:'digitized_manufacturer_graph',point_count:rows.length,phase_present:false,source_note:'SPL curve traced from datasheet image'};}
+ else{state.impedanceMeasurements=state.impedanceMeasurements||{};state.impedanceSources=state.impedanceSources||{};state.impedanceMeasurements[d.id]=rows;state.impedanceSources[d.id]={format:'Graph digitized',source_type:'digitized_manufacturer_graph',point_count:rows.length,phase_present:false,phase_assumed_zero:true,source_note:'Impedance magnitude traced from datasheet image; phase unavailable'};}
+ $('traceStatus').textContent=rows.length+' gedigitaliseerde punten gekoppeld aan '+d.name+'. Herkomst is als grafiekdigitalisering opgeslagen.';renderAll();
+ }catch(e){$('traceStatus').textContent='Niet toegepast: '+e.message;}
+}
+function traceExport(){
+ try{const rows=traceConvert(),kind=$('traceKind').value,ext=kind==='spl'?'frd':'zma',txt=rows.map(p=>kind==='spl'?[p.f.toFixed(3),p.spl.toFixed(3)].join(' '):[p.f.toFixed(3),p.ohms.toFixed(4),'0.000'].join(' ')).join('\n');const blob=new Blob([txt+'\n'],{type:'text/plain'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=(state.drivers[Number($('traceTarget').value)]?.name||'driver').replace(/[^a-z0-9_-]+/gi,'_')+'.'+ext;a.click();URL.revokeObjectURL(a.href);$('traceStatus').textContent=rows.length+' punten geëxporteerd. '+(kind==='impedance'?'Let op: ZMA-fase is op 0° gezet en is niet gemeten.':'');}catch(e){$('traceStatus').textContent='Export mislukt: '+e.message;}
+}
+const traceObserver=new MutationObserver(()=>{refreshMeasurementToolTargets();});traceObserver.observe(document.body,{childList:true,subtree:true});
+window.addEventListener('load',()=>{refreshMeasurementToolTargets();traceDraw();});
 </script></body></html>

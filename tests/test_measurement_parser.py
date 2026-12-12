@@ -152,7 +152,7 @@ class MeasurementHttpApiTests(unittest.TestCase):
                 return exc.code, json.loads(exc.read().decode("utf-8"))
 
     def test_http_api_returns_valid_frd_rows_and_source(self):
-        payload = b"100 80 0\\n200 81 1\\n400 82 2\\n800 83 3\\n1600 84 4\\n"
+        payload = b"100 80 0\n200 81 1\n400 82 2\n800 83 3\n1600 84 4\n"
         status, result = self.request_measurement("https://example.org/woofer.frd", payload)
         self.assertEqual(status, 200)
         self.assertEqual(result["format_hint"], "FRD")
@@ -161,14 +161,14 @@ class MeasurementHttpApiTests(unittest.TestCase):
         self.assertEqual(result["source_url"], "https://example.org/woofer.frd")
 
     def test_http_api_returns_valid_zma_rows(self):
-        payload = b"100 8 0\\n200 8.1 1\\n400 8.2 2\\n800 8.3 3\\n1600 8.4 4\\n"
+        payload = b"100 8 0\n200 8.1 1\n400 8.2 2\n800 8.3 3\n1600 8.4 4\n"
         status, result = self.request_measurement("https://example.org/woofer.zma", payload)
         self.assertEqual(status, 200)
         self.assertEqual(result["format_hint"], "ZMA")
         self.assertEqual(result["rows"][0]["values"], [100.0, 8.0, 0.0])
 
     def test_http_api_returns_specific_validation_error(self):
-        payload = b"100 80\\n200 81\\n200 82\\n800 83\\n1600 84\\n"
+        payload = b"100 80\n200 81\n200 82\n800 83\n1600 84\n"
         status, result = self.request_measurement("https://example.org/broken.frd", payload)
         self.assertEqual(status, 422)
         self.assertIn("Frequenties moeten strikt oplopen", result["error"])

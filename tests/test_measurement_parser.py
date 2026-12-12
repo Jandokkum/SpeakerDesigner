@@ -52,9 +52,9 @@ class MeasurementZipTests(unittest.TestCase):
         return stream.getvalue()
 
     def test_mixed_archive_keeps_valid_files_and_reports_invalid(self):
-        frd = b"100 80\\n200 81\\n400 82\\n800 83\\n1600 84\\n"
-        zma = b"100 8 0\\n200 8.1 1\\n400 8.2 2\\n800 8.3 3\\n1600 8.4 4\\n"
-        invalid = b"100 80\\n200 81\\n200 82\\n800 83\\n1600 84\\n"
+        frd = b"100 80\n200 81\n400 82\n800 83\n1600 84\n"
+        zma = b"100 8 0\n200 8.1 1\n400 8.2 2\n800 8.3 3\n1600 8.4 4\n"
+        invalid = b"100 80\n200 81\n200 82\n800 83\n1600 84\n"
         result = parse_measurement_zip(self.make_zip([
             ("woofer.frd", frd), ("woofer.zma", zma), ("broken.frd", invalid)
         ]))
@@ -66,7 +66,7 @@ class MeasurementZipTests(unittest.TestCase):
 
     def test_all_invalid_archive_reports_rejections(self):
         result = parse_measurement_zip(self.make_zip([
-            ("broken.frd", b"100 80\\n200 81\\n")
+            ("broken.frd", b"100 80\n200 81\n")
         ]))
         self.assertEqual(result["archive_summary"]["imported_count"], 0)
         self.assertEqual(result["archive_summary"]["rejected_count"], 1)
@@ -81,7 +81,7 @@ class MeasurementZipTests(unittest.TestCase):
             parse_measurement_zip(b"not a zip archive")
 
     def test_duplicate_member_names_are_rejected_without_ambiguity(self):
-        frd = b"100 80\\n200 81\\n400 82\\n800 83\\n1600 84\\n"
+        frd = b"100 80\n200 81\n400 82\n800 83\n1600 84\n"
         data = self.make_zip([("same.frd", frd), ("same.frd", frd)])
         result = parse_measurement_zip(data)
         self.assertEqual(result["archive_summary"]["imported_count"], 0)

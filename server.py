@@ -531,9 +531,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                         'rejected_files':rejected_files,
                         'archive_summary':{'candidate_count':len(candidates),'imported_count':len(files),
                                            'rejected_count':len(rejected_files)}})
-                result=parse_measurement_text(data,url)
-                if result['point_count']<2:
-                    return self._json({'error':'Minder dan twee numerieke meetregels gevonden; formaat niet herkend.'},422)
+                try:
+                    result=parse_measurement_text(data,url)
+                except ValueError as exc:
+                    return self._json({'error':'Meetbestand afgekeurd: '+str(exc),
+                        'source_url':source_url,'validation':'strict-v1'},422)
+                if result['point_count']<5:
+                    return self._json({'error':'Minder dan vijf geldige meetpunten gevonden; bestand afgekeurd.'},422)
                 result.update({'bytes':len(data),'content_type':ct,'source_url':source_url,
                     'archive_member':None,'files':[{'name':Path(urllib.parse.urlparse(url).path).name,
                     'format':result['format_hint'],'point_count':result['point_count'],'bytes':len(data),

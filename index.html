@@ -229,7 +229,7 @@ async function importMeasurementResult(item){
   }
   renderAll();
   const rejected=data.rejected_files&&data.rejected_files.length?' Ongeldige archiefbestanden overgeslagen: '+data.rejected_files.map(x=>x.name+': '+x.reason).join(' · '):'';
-  $('measurementImportStatus').textContent=(frd?'FRD opgeslagen als SPL-curve ('+frd.point_count+' punten). ':'')+(zma?'ZMA opgeslagen als impedantiemeetdata ('+zma.point_count+' punten); nog niet verwerkt in de impedantiegrafiek. ':'')+'Brongegevens zijn bij het project bewaard.'+rejected;
+  $('measurementImportStatus').textContent=(frd?'FRD opgeslagen als SPL-curve ('+frd.point_count+' punten). ':'')+(zma?'ZMA opgeslagen en gebruikt in de impedantieberekening ('+zma.point_count+' punten). ':'')+'Brongegevens zijn bij het project bewaard.'+rejected;
  }catch(e){$('measurementImportStatus').textContent='Import afgekeurd: '+e.message;}
 }
 </script></body></html>

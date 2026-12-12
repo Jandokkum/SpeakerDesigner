@@ -85,8 +85,17 @@ def _query_model_tokens(query):
     return list(dict.fromkeys(tokens))
 
 
+def _model_token_matches(text, token):
+    """Match a model ID as a whole identifier, allowing spaces or punctuation between parts."""
+    parts = re.findall(r'[a-z]+|[0-9]+', token.lower())
+    if not parts:
+        return False
+    pattern = r'(?<![a-z0-9])' + r'[\W_]*'.join(re.escape(part) for part in parts) + r'(?![a-z0-9])'
+    return bool(re.search(pattern, (text or '').lower()))
+
+
 def _clean_search_result(title, link, snippet, seen, out, model_tokens):
-    """Keep exact model matches, including measurement pages and ZIP archives."""
+    """Classify measurement sources separately from confirmed model matches."""
     title = re.sub(r'\s+', ' ', html.unescape(title or '')).strip()
     link = html.unescape((link or '').strip())
     snippet = re.sub(r'\s+', ' ', html.unescape(snippet or '')).strip()
@@ -99,8 +108,8 @@ def _clean_search_result(title, link, snippet, seen, out, model_tokens):
     except Exception:
         return
 
-    searchable = (title + ' ' + snippet + ' ' + u.path + ' ' + u.netloc).lower()
-    matched_tokens = [token for token in model_tokens if token in searchable]
+    searchable = title + ' ' + snippet + ' ' + u.path + ' ' + u.netloc
+    matched_tokens = [token for token in model_tokens if _model_token_matches(searchable, token)]
 
     path = u.path.lower()
     ext = Path(path).suffix

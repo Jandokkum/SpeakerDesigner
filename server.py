@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""SpeakerDesigner 2.7.0 Online backend (stdlib, deployable)."""
+"""SpeakerDesigner 2.7.1 Online backend (stdlib, deployable)."""
 import http.server, socketserver, urllib.parse, urllib.request, urllib.error, json, re, os, socket, ipaddress, html, xml.etree.ElementTree as ET, zipfile, io
 from html.parser import HTMLParser
 from pathlib import Path
 BASE=Path(__file__).resolve().parent
 PORT=int(os.environ.get('PORT','8080'))
-USER_AGENT='Mozilla/5.0 (compatible; SpeakerDesigner/2.7.0)'
+USER_AGENT='Mozilla/5.0 (compatible; SpeakerDesigner/2.7.1)'
 MAX_BYTES=12_000_000
 
 class DDGParser(HTMLParser):
@@ -85,8 +85,17 @@ def _query_model_tokens(query):
     return list(dict.fromkeys(tokens))
 
 
+def _model_token_matches(text, token):
+    """Match a model ID as a whole identifier, allowing spaces or punctuation between parts."""
+    parts = re.findall(r'[a-z]+|[0-9]+', token.lower())
+    if not parts:
+        return False
+    pattern = r'(?<![a-z0-9])' + r'[\W_]*'.join(re.escape(part) for part in parts) + r'(?![a-z0-9])'
+    return bool(re.search(pattern, (text or '').lower()))
+
+
 def _clean_search_result(title, link, snippet, seen, out, model_tokens):
-    """Keep exact model matches, including measurement pages and ZIP archives."""
+    """Classify measurement sources separately from confirmed model matches."""
     title = re.sub(r'\s+', ' ', html.unescape(title or '')).strip()
     link = html.unescape((link or '').strip())
     snippet = re.sub(r'\s+', ' ', html.unescape(snippet or '')).strip()
@@ -99,8 +108,8 @@ def _clean_search_result(title, link, snippet, seen, out, model_tokens):
     except Exception:
         return
 
-    searchable = (title + ' ' + snippet + ' ' + u.path + ' ' + u.netloc).lower()
-    matched_tokens = [token for token in model_tokens if token in searchable]
+    searchable = title + ' ' + snippet + ' ' + u.path + ' ' + u.netloc
+    matched_tokens = [token for token in model_tokens if _model_token_matches(searchable, token)]
 
     path = u.path.lower()
     ext = Path(path).suffix
@@ -331,29 +340,139 @@ def measurement_search(query):
 
 
 def parse_measurement_text(data, url):
-    """Parse numeric measurement rows without silently converting or resampling them."""
+    """Strictly validate FRD/ZMA text; preserve source rows and never guess a format."""
     text = data.decode('utf-8-sig', 'replace')
+    ext = Path(urllib.parse.urlparse(url).path).suffix.lower()
+    hint = 'FRD' if ext == '.frd' else ('ZMA' if ext == '.zma' else '')
+    if not hint:
+        raise ValueError('Bestandsextensie is niet .frd of .zma; formaat wordt niet geraden.')
     rows = []
-    for line_no, line in enumerate(text.splitlines(), 1):
-        line = line.strip()
+    skipped = 0
+    previous_frequency = 0.0
+    for line_no, original in enumerate(text.splitlines(), 1):
+        line = original.strip()
         if not line or line.startswith(('#', '*', ';', '//', '!')):
+            skipped += 1
             continue
-        # Accept whitespace, comma, semicolon or tab separated numeric columns.
-        vals = re.findall(r'[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?', line)
-        if len(vals) < 2:
+        # Accept whitespace/comma-separated dot-decimal data and semicolon-separated
+        # decimal-comma data. A semicolon is unambiguous as the column separator.
+        if ';' in line:
+            fields = [part.strip().replace(',', '.') for part in line.split(';')]
+        elif ',' in line and not re.search(r'\d,\d', line):
+            fields = [part.strip() for part in line.split(',')]
+        else:
+            fields = re.split(r'\s+', line)
+        if len(fields) < 2:
+            skipped += 1
             continue
         try:
-            nums = [float(v) for v in vals[:8]]
+            nums = [float(value) for value in fields]
         except ValueError:
+            # Header/comment lines are allowed, but a partly numeric row is not.
+            if re.match(r'^[+\-]?(?:\d|\.)', line):
+                raise ValueError(f'Ongeldige numerieke rij op regel {line_no}.')
+            skipped += 1
             continue
-        if nums[0] <= 0 or not all(abs(v) < 1e12 for v in nums):
-            continue
+        if len(nums) not in ((2, 3) if hint == 'FRD' else (3,)):
+            raise ValueError(f'{hint}: verwachtte {"2 of 3" if hint == "FRD" else "3"} kolommen op regel {line_no}; gevonden {len(nums)}.')
+        if not all(__import__('math').isfinite(v) for v in nums):
+            raise ValueError(f'Niet-eindige waarde op regel {line_no}.')
+        frequency = nums[0]
+        if frequency <= previous_frequency:
+            raise ValueError(f'Frequenties moeten strikt oplopen; fout op regel {line_no} ({frequency:g} Hz).')
+        if frequency > 1_000_000:
+            raise ValueError(f'Onwaarschijnlijke frequentie op regel {line_no}.')
+        if hint == 'FRD':
+            if not -100.0 <= nums[1] <= 200.0:
+                raise ValueError(f'FRD-niveau buiten plausibel bereik op regel {line_no}.')
+            if len(nums) == 3 and not -720.0 <= nums[2] <= 720.0:
+                raise ValueError(f'FRD-fase buiten plausibel bereik op regel {line_no}.')
+        else:
+            if nums[1] <= 0:
+                raise ValueError(f'ZMA-impedantie moet positief zijn op regel {line_no}.')
+            if nums[1] > 1_000_000 or not -720.0 <= nums[2] <= 720.0:
+                raise ValueError(f'ZMA-waarde buiten plausibel bereik op regel {line_no}.')
         rows.append({'line': line_no, 'values': nums})
-    ext = Path(urllib.parse.urlparse(url).path).suffix.lower()
-    hint = 'FRD' if ext == '.frd' else ('ZMA' if ext == '.zma' else 'Onbekend')
+        previous_frequency = frequency
+        if len(rows) > 20000:
+            raise ValueError('Meetbestand bevat meer dan 20.000 meetpunten.')
+    if len(rows) < 5:
+        raise ValueError(f'{hint}: minimaal 5 geldige meetpunten vereist; gevonden {len(rows)}.')
     return {
-        'format_hint': hint, 'point_count': len(rows), 'rows': rows[:20000],
-        'raw_text': text[:500000], 'truncated': len(text) > 500000
+        'format_hint': hint, 'point_count': len(rows), 'rows': rows,
+        'raw_text': text[:500000], 'truncated': len(text) > 500000,
+        'skipped_lines': skipped, 'validation': 'strict-v1'
+    }
+
+
+def parse_measurement_zip(data):
+    """Validate ZIP members independently; preserve valid FRD/ZMA files and report rejects."""
+    files, rejected_files = [], []
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            candidates = [
+                info for info in archive.infolist()
+                if not info.is_dir() and Path(info.filename).suffix.lower() in ('.frd', '.zma')
+            ]
+            candidates.sort(key=lambda info: (
+                0 if Path(info.filename).suffix.lower() == '.frd' else 1,
+                len(info.filename)
+            ))
+            if not candidates:
+                raise ValueError('ZIP-archief bevat geen FRD- of ZMA-bestand.')
+            if len(candidates) > 20:
+                raise ValueError('ZIP bevat meer dan 20 mogelijke meetbestanden.')
+            if sum(info.file_size for info in candidates) > 25_000_000:
+                raise ValueError('ZIP bevat te veel of te grote meetbestanden.')
+
+            # Duplicate paths are ambiguous when reading by filename; reject each duplicate.
+            name_counts = {}
+            for info in candidates:
+                name_counts[info.filename] = name_counts.get(info.filename, 0) + 1
+
+            for info in candidates:
+                name = info.filename
+                if name_counts[name] > 1:
+                    rejected_files.append({'name': name, 'reason': 'Dubbele bestandsnaam in ZIP; bestand overgeslagen.'})
+                    continue
+                if info.flag_bits & 0x1:
+                    rejected_files.append({'name': name, 'reason': 'Versleuteld ZIP-bestand wordt niet ondersteund.'})
+                    continue
+                if info.file_size > 5_000_000:
+                    rejected_files.append({'name': name, 'reason': 'Meetbestand groter dan 5 MB.'})
+                    continue
+                if info.file_size and info.compress_size == 0:
+                    rejected_files.append({'name': name, 'reason': 'Ongeldige ZIP-compressiegrootte.'})
+                    continue
+                if info.compress_size and info.file_size / info.compress_size > 200:
+                    rejected_files.append({'name': name, 'reason': 'Verdachte compressieverhouding; bestand overgeslagen.'})
+                    continue
+                try:
+                    with archive.open(info, 'r') as member:
+                        payload = member.read(5_000_001)
+                    if len(payload) > 5_000_000:
+                        raise ValueError('Meetbestand groter dan 5 MB.')
+                    parsed = parse_measurement_text(payload, name)
+                    files.append({
+                        'name': name, 'format': parsed['format_hint'],
+                        'point_count': parsed['point_count'], 'bytes': len(payload),
+                        'frequency_min': min(row['values'][0] for row in parsed['rows']),
+                        'frequency_max': max(row['values'][0] for row in parsed['rows']),
+                        'rows': parsed['rows'], 'raw_text': parsed['raw_text']
+                    })
+                except (ValueError, RuntimeError, NotImplementedError, zipfile.BadZipFile) as exc:
+                    rejected_files.append({'name': name, 'reason': str(exc)[:240]})
+    except zipfile.BadZipFile as exc:
+        raise ValueError('De link lijkt een ZIP-archief, maar het bestand is beschadigd of ongeldig.') from exc
+
+    return {
+        'files': files,
+        'rejected_files': rejected_files,
+        'archive_summary': {
+            'candidate_count': len(candidates),
+            'imported_count': len(files),
+            'rejected_count': len(rejected_files)
+        }
     }
 
 def html_text(data):
@@ -411,7 +530,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         b=json.dumps(obj,ensure_ascii=False).encode(); self.send_response(status); self.send_header('Content-Type','application/json; charset=utf-8'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.end_headers(); self.wfile.write(b)
     def do_GET(self):
         p=urllib.parse.urlparse(self.path)
-        if p.path=='/api/health': return self._json({'ok':True,'service':'SpeakerDesigner Online API','version':'2.7.0-online'})
+        if p.path=='/api/health': return self._json({'ok':True,'service':'SpeakerDesigner Online API','version':'2.7.1-online'})
         if p.path=='/api/search':
             q=urllib.parse.parse_qs(p.query).get('q',[''])[0].strip()
             if not q: return self._json({'error':'Vul merk en model in.'},400)
@@ -444,32 +563,31 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 is_zip=data.startswith(b'PK\\x03\\x04') or 'zip' in ct or urllib.parse.urlparse(url).path.lower().endswith('.zip')
                 if is_zip:
                     try:
-                        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                            candidates=[n for n in archive.namelist() if not n.endswith('/') and Path(n).suffix.lower() in ('.frd','.zma')]
-                            candidates.sort(key=lambda n:(0 if Path(n).suffix.lower()=='.frd' else 1,len(n)))
-                            if not candidates: return self._json({'error':'ZIP-archief bevat geen FRD- of ZMA-bestand.'},422)
-                            if len(candidates)>20 or sum(archive.getinfo(n).file_size for n in candidates)>25_000_000:
-                                return self._json({'error':'ZIP bevat te veel of te grote meetbestanden.'},413)
-                            for name in candidates:
-                                info=archive.getinfo(name)
-                                if info.file_size>5_000_000: continue
-                                payload=archive.read(name); parsed=parse_measurement_text(payload,name)
-                                if parsed['point_count']<2: continue
-                                files.append({'name':name,'format':parsed['format_hint'],
-                                    'point_count':parsed['point_count'],'bytes':len(payload),
-                                    'frequency_min':min(x['values'][0] for x in parsed['rows']),
-                                    'frequency_max':max(x['values'][0] for x in parsed['rows']),
-                                    'rows':parsed['rows'],'raw_text':parsed['raw_text']})
-                    except zipfile.BadZipFile:
-                        return self._json({'error':'De link lijkt een ZIP-archief, maar het bestand is beschadigd of ongeldig.'},422)
-                    if not files: return self._json({'error':'Geen bruikbare FRD/ZMA-meetregels gevonden in het ZIP-archief.'},422)
-                    first=files[0]
-                    return self._json({'format_hint':first['format'],'point_count':first['point_count'],
+                        archive_result = parse_measurement_zip(data)
+                    except ValueError as exc:
+                        return self._json({'error':str(exc)},422)
+                    if not archive_result['files']:
+                        return self._json({
+                            'error':'Geen bruikbare FRD/ZMA-meetbestanden in het ZIP-archief.',
+                            'rejected_files':archive_result['rejected_files'],
+                            'archive_summary':archive_result['archive_summary']
+                        },422)
+                    files = archive_result['files']
+                    first = files[0]
+                    return self._json({
+                        'format_hint':first['format'],'point_count':first['point_count'],
                         'rows':first['rows'],'raw_text':first['raw_text'],'bytes':first['bytes'],
-                        'content_type':ct,'source_url':source_url,'archive_member':first['name'],'files':files})
-                result=parse_measurement_text(data,url)
-                if result['point_count']<2:
-                    return self._json({'error':'Minder dan twee numerieke meetregels gevonden; formaat niet herkend.'},422)
+                        'content_type':ct,'source_url':source_url,'archive_member':first['name'],
+                        'files':files,'rejected_files':archive_result['rejected_files'],
+                        'archive_summary':archive_result['archive_summary']
+                    })
+                try:
+                    result=parse_measurement_text(data,url)
+                except ValueError as exc:
+                    return self._json({'error':'Meetbestand afgekeurd: '+str(exc),
+                        'source_url':source_url,'validation':'strict-v1'},422)
+                if result['point_count']<5:
+                    return self._json({'error':'Minder dan vijf geldige meetpunten gevonden; bestand afgekeurd.'},422)
                 result.update({'bytes':len(data),'content_type':ct,'source_url':source_url,
                     'archive_member':None,'files':[{'name':Path(urllib.parse.urlparse(url).path).name,
                     'format':result['format_hint'],'point_count':result['point_count'],'bytes':len(data),
@@ -493,4 +611,4 @@ class Server(socketserver.ThreadingMixIn,http.server.HTTPServer):
     daemon_threads=True; allow_reuse_address=True
 if __name__=='__main__':
     with Server(('0.0.0.0',PORT),Handler) as server:
-        print(f'SpeakerDesigner Online 2.7.0 listening on 0.0.0.0:{PORT}',flush=True); server.serve_forever()
+        print(f'SpeakerDesigner Online 2.7.1 listening on 0.0.0.0:{PORT}',flush=True); server.serve_forever()

@@ -1,0 +1,31 @@
+name: Measurement import regression tests
+
+on:
+  push:
+    branches:
+      - measurement-import-validation-v2
+  pull_request:
+    branches:
+      - improve-filter-sum-chart
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run measurement parser tests
+        run: python -m unittest discover -s tests -v
+      - name: Compile backend
+        run: python -m py_compile server.py
+      - name: Check browser JavaScript syntax
+        run: |
+          python -c "from pathlib import Path; s=Path('index.html').read_text(); Path('/tmp/speakerdesigner-inline.js').write_text(s.split('<script>',1)[1].split('</script>',1)[0])"
+          node --check /tmp/speakerdesigner-inline.js
+      - name: Check measurement import UI wiring
+        run: |
+          python -c "from pathlib import Path; s=Path('index.html').read_text(); required=['/api/measurement-search','/api/measurement-fetch','measurementTarget','measurementSources','impedanceMeasurements']; missing=[x for x in required if x not in s]; assert not missing, f'Missing UI integration: {missing}'"
+      - name: Test ZMA complex impedance interpolation
+        run: node tests/test_zma_impedance.js

@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - measurement-import-validation-v2
+      - rew-measurement-graph-digitizer
   pull_request:
     branches:
       - improve-filter-sum-chart
